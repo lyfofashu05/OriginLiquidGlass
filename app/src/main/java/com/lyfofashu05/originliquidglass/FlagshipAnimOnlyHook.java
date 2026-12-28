@@ -84,6 +84,7 @@ public final class FlagshipAnimOnlyHook {
         hookSystemPropertiesSafe(cl);
         hookFtBuild(cl, pkg);
         hookSpringKit(cl);
+        WallpaperZoomHook.install(cl, pkg);
     }
 
     public static void installPluginOnly(final ClassLoader cl, final String pkg) {
