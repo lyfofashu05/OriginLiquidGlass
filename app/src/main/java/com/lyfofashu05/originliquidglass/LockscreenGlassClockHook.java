@@ -7,7 +7,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -15,18 +15,20 @@ import de.robv.android.xposed.XposedHelpers;
 
 public final class LockscreenGlassClockHook {
     private static final int TAG_LAST_HEIGHT = 0x7F0A1701;
-    private static final AtomicBoolean sDumpedHierarchy = new AtomicBoolean(false);
+    private static final AtomicInteger sTreeDumpCount = new AtomicInteger(0);
+    private static final AtomicInteger sStyledCount = new AtomicInteger(0);
 
     private static final int[] GLASS_COLORS = new int[]{
-            0xF5FFFFFF,
-            0x8CE8F4FF,
-            0x55CFE6FF,
-            0xDCFFFFFF
+            0xF8FFFFFF, // Bright specular top rim
+            0x8CE6F3FF, // Upper frosted glass
+            0x52CBE3FF, // Translucent body
+            0xE0FFFFFF  // Crisp lower rim
     };
-    private static final float[] GLASS_POSITIONS = new float[]{0.0f, 0.30f, 0.70f, 1.0f};
+    private static final float[] GLASS_POSITIONS = new float[]{0.0f, 0.28f, 0.72f, 1.0f};
 
     public static void install(ClassLoader cl) {
         hookTimeView(cl);
+        hookBinders(cl);
         hookTimeColorHelper(cl);
     }
 
@@ -34,31 +36,52 @@ public final class LockscreenGlassClockHook {
         Class<?> timeViewCls = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.keyguard.time.TimeView", cl);
         if (timeViewCls == null) {
-            XposedBridge.log(HookEntry.TAG + ": TimeView not found in this ClassLoader");
+            XposedBridge.log(HookEntry.TAG + ": TimeView not found");
             return;
         }
 
-        XC_MethodHook applyGlassHook = new XC_MethodHook() {
+        XC_MethodHook hook = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 if (param.thisObject instanceof View) {
-                    View root = (View) param.thisObject;
-                    if (sDumpedHierarchy.compareAndSet(false, true)) {
-                        StringBuilder sb = new StringBuilder("TimeView tree: ");
-                        dumpTree(root, sb, 0);
-                        XposedBridge.log(HookEntry.TAG + ": " + sb);
-                    }
-                    applyGlassRecursive(root);
+                    inspectAndApply((View) param.thisObject, "TimeView." + param.method.getName());
+                } else if (param.thisObject != null && sTreeDumpCount.getAndIncrement() < 3) {
+                    XposedBridge.log(HookEntry.TAG + ": TimeView is NOT a View: " + param.thisObject.getClass().getName());
                 }
             }
         };
 
-        for (String method : new String[]{"updateTimeColor", "setTimeViewColorDirectly", "onLayout", "onFinishInflate", "onAttachedToWindow"}) {
-            try {
-                XposedBridge.hookAllMethods(timeViewCls, method, applyGlassHook);
-            } catch (Throwable ignored) {}
+        try { XposedBridge.hookAllConstructors(timeViewCls, hook); } catch (Throwable ignored) {}
+        for (String m : new String[]{"updateTimeColor", "setTimeViewColorDirectly", "updateTimeFontTypeface", "onLayout", "onAttachedToWindow", "onDraw"}) {
+            try { XposedBridge.hookAllMethods(timeViewCls, m, hook); } catch (Throwable ignored) {}
         }
-        XposedBridge.log(HookEntry.TAG + ": Lockscreen TimeView Liquid Glass hooks installed!");
+        XposedBridge.log(HookEntry.TAG + ": TimeView hooks installed (super=" + timeViewCls.getSuperclass().getSimpleName() + ")");
+    }
+
+    private static void hookBinders(ClassLoader cl) {
+        String[] binderClasses = new String[]{
+                "com.vivo.systemuiplugin.keyguard.time.TimeViewBinder",
+                "com.vivo.systemuiplugin.keyguard.time.TimeContainerViewBinder"
+        };
+        XC_MethodHook binderHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (param.args == null) return;
+                for (Object arg : param.args) {
+                    if (arg instanceof View) {
+                        inspectAndApply((View) arg, param.method.getDeclaringClass().getSimpleName() + "." + param.method.getName());
+                    }
+                }
+            }
+        };
+        for (String cn : binderClasses) {
+            Class<?> c = XposedHelpers.findClassIfExists(cn, cl);
+            if (c == null) continue;
+            for (String m : new String[]{"bind", "bindTime", "bindTimeTick"}) {
+                try { XposedBridge.hookAllMethods(c, m, binderHook); } catch (Throwable ignored) {}
+            }
+            XposedBridge.log(HookEntry.TAG + ": Hooked binder " + c.getSimpleName());
+        }
     }
 
     private static void hookTimeColorHelper(ClassLoader cl) {
@@ -83,6 +106,16 @@ public final class LockscreenGlassClockHook {
             XposedBridge.hookAllMethods(helperCls, "getBlurGlassAlpha", alphaTuner);
             XposedBridge.hookAllMethods(helperCls, "getReverseGlassAlpha", alphaTuner);
         } catch (Throwable ignored) {}
+    }
+
+    private static void inspectAndApply(View root, String source) {
+        if (root == null) return;
+        if (sTreeDumpCount.getAndIncrement() < 4) {
+            StringBuilder sb = new StringBuilder("Tree(").append(source).append("): ");
+            dumpTree(root, sb, 0);
+            XposedBridge.log(HookEntry.TAG + ": " + sb);
+        }
+        applyGlassRecursive(root);
     }
 
     private static void dumpTree(View v, StringBuilder sb, int depth) {
@@ -128,6 +161,9 @@ public final class LockscreenGlassClockHook {
             );
             paint.setShader(shader);
             tv.setTag(TAG_LAST_HEIGHT, h);
+            if (sStyledCount.getAndIncrement() < 6) {
+                XposedBridge.log(HookEntry.TAG + ": Applied Liquid Glass shader to " + tv.getClass().getSimpleName() + " text='" + tv.getText() + "' h=" + h);
+            }
         }
         tv.setShadowLayer(9f, 0f, 3f, 0x52000000);
         tv.invalidate();

@@ -22,16 +22,19 @@ public final class FlagshipAnimOnlyHook {
                 XposedBridge.hookAllMethods(ftBuild, "getTierLevel", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        String caller = findRelevantCaller();
-                        if (caller != null && isBlurCaller(caller)) {
-                            if (sBlockLogs.getAndIncrement() < 8) {
-                                XposedBridge.log(HookEntry.TAG + ": Kept stock Tier 3 for blur caller in " + pkg + " <- " + caller);
+                        String[] callers = findRealCallersAfterFtBuild();
+                        String topCaller = callers[0];
+                        for (String c : callers) {
+                            if (c != null && isBlurCaller(c)) {
+                                if (sBlockLogs.getAndIncrement() < 10) {
+                                    XposedBridge.log(HookEntry.TAG + ": Kept Tier 3 for blur in " + pkg + " <- " + c);
+                                }
+                                return;
                             }
-                            return;
                         }
                         param.setResult(1);
                         if (sGrantLogs.getAndIncrement() < 12) {
-                            XposedBridge.log(HookEntry.TAG + ": Granted Tier 1 in " + pkg + " <- " + caller);
+                            XposedBridge.log(HookEntry.TAG + ": Granted Tier 1 in " + pkg + " <- " + topCaller);
                         }
                     }
                 });
@@ -50,17 +53,27 @@ public final class FlagshipAnimOnlyHook {
         }
     }
 
-    private static String findRelevantCaller() {
+    private static String[] findRealCallersAfterFtBuild() {
         StackTraceElement[] trace = new Throwable().getStackTrace();
-        int limit = Math.min(trace.length, 10);
-        for (int i = 3; i < limit; i++) {
+        int ftIdx = -1;
+        for (int i = 0; i < trace.length; i++) {
+            if ("android.os.FtBuild".equals(trace[i].getClassName())) {
+                ftIdx = i;
+                break;
+            }
+        }
+        String[] result = new String[]{"unknown", null, null, null};
+        int start = (ftIdx >= 0) ? (ftIdx + 1) : 4;
+        int filled = 0;
+        for (int i = start; i < trace.length && filled < result.length; i++) {
             String cn = trace[i].getClassName();
-            if (cn.contains("xposed") || cn.contains("LSPHooker") || cn.equals("android.os.FtBuild") || cn.startsWith("com.lyfofashu05")) {
+            if (cn.contains("XC_MethodHook") || cn.contains("LSPHooker") || cn.contains("HookBridge")
+                    || cn.startsWith("java.lang.reflect") || cn.startsWith("com.lyfofashu05")) {
                 continue;
             }
-            return cn + "." + trace[i].getMethodName();
+            result[filled++] = cn + "." + trace[i].getMethodName();
         }
-        return "unknown";
+        return result;
     }
 
     private static boolean isBlurCaller(String caller) {
