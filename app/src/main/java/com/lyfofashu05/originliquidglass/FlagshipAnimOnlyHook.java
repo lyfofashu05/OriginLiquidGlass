@@ -26,12 +26,17 @@ public final class FlagshipAnimOnlyHook {
     private static final Map<String, Boolean> PROP_BOOL_OVERRIDES = new HashMap<>();
 
     static {
+        // All animation, spring, transition, island, AOD & system effect FtFeatures (NO heavy blur)
         ENABLE_FEATURES.add("vivo.software.systemeffect");
         ENABLE_FEATURES.add("vivo.software.asyncanimboost");
         ENABLE_FEATURES.add("vivo.software.baranim");
         ENABLE_FEATURES.add("vivo.software.springlist");
+        ENABLE_FEATURES.add("vivo.software.springeffect");
+        ENABLE_FEATURES.add("vivo.software.transitionroundcorner");
         ENABLE_FEATURES.add("vivo.software.waveeffect");
+        ENABLE_FEATURES.add("vivo.software.gloanimation.lighteffectmusic");
         ENABLE_FEATURES.add("vivo.support.island");
+        ENABLE_FEATURES.add("vivo.notification.ISLAND_NOTI_SUPPORT");
         ENABLE_FEATURES.add("vivo.keyguard_full_aod.enable");
         ENABLE_FEATURES.add("vivo.launcher_keyguard_aod.anim");
         ENABLE_FEATURES.add("vivo.recents.platformAnim");
@@ -39,11 +44,15 @@ public final class FlagshipAnimOnlyHook {
         ENABLE_FEATURES.add("vivo.multiwindow_splittofull_anim");
         ENABLE_FEATURES.add("vivo.widget.support.start.anim.widget_screenshot");
         ENABLE_FEATURES.add("vivo.preanimation_opt");
+        ENABLE_FEATURES.add("vivo.animation.custom");
+        ENABLE_FEATURES.add("vivo.NotOccludesParentActivity_run_bbklauncherAnim");
 
+        // Disable animation blockers
         DISABLE_FEATURES.add("vivo.software.no.animation.horizontal.swipe");
         DISABLE_FEATURES.add("vivo.unlock_anim.disable");
         DISABLE_FEATURES.add("vivo.software.disable_island");
 
+        // SystemProperties boolean overrides (keep frame_blur / dyblur / background_blur untouched)
         PROP_BOOL_OVERRIDES.put("persist.anim.support.app_transition_os6", true);
         PROP_BOOL_OVERRIDES.put("persist.anim.support.app_transition_os6_2", true);
         PROP_BOOL_OVERRIDES.put("persist.anim.support.async_start", true);
@@ -56,7 +65,10 @@ public final class FlagshipAnimOnlyHook {
         PROP_BOOL_OVERRIDES.put("persist.anim.support.widget_break_anim", true);
         PROP_BOOL_OVERRIDES.put("persist.folder.anim.support.layer.anim", true);
         PROP_BOOL_OVERRIDES.put("persist.folder.layer.anim.overlay.doAnim", true);
+        PROP_BOOL_OVERRIDES.put("persist.island.support.deform", true);
+        PROP_BOOL_OVERRIDES.put("persist.island.support.shrink", true);
         PROP_BOOL_OVERRIDES.put("persist.use.badget.anim", true);
+        PROP_BOOL_OVERRIDES.put("persist.vivo.animation.custom", true);
         PROP_BOOL_OVERRIDES.put("persist.vivo.recents.platformAnim", true);
         PROP_BOOL_OVERRIDES.put("persist.vivo.multiwindow_split_switch_anim", true);
         PROP_BOOL_OVERRIDES.put("persist.vivo.multiwindow_splittofull_anim", true);
@@ -65,55 +77,59 @@ public final class FlagshipAnimOnlyHook {
         PROP_BOOL_OVERRIDES.put("persist.navcolor.animate", true);
         PROP_BOOL_OVERRIDES.put("persist.wm.debug.predictive_back_anim", true);
         PROP_BOOL_OVERRIDES.put("persist.debug.one_shot_anim_settings", true);
+        PROP_BOOL_OVERRIDES.put("persist.sys.promotion_supported", true);
+        PROP_BOOL_OVERRIDES.put("persist.debug.promotion_supported", true);
         PROP_BOOL_OVERRIDES.put("debug.animboost.shellstartingsurface", true);
+        PROP_BOOL_OVERRIDES.put("debug.animboost.shellstartingsurface.enable", true);
         PROP_BOOL_OVERRIDES.put("ro.vivo.launcher_keyguard_aod.anim", true);
+        PROP_BOOL_OVERRIDES.put("ro.vivo.keyguard_full_aod.enable", true);
 
+        // Turn OFF low-ram / reduced-anim / unlock-disable flags
         PROP_BOOL_OVERRIDES.put("sys.recent.reduced_animation", false);
         PROP_BOOL_OVERRIDES.put("ro.vivo.unlock_anim.disable", false);
+        PROP_BOOL_OVERRIDES.put("ro.vivo.low_ram", false);
+        PROP_BOOL_OVERRIDES.put("ro.config.low_ram", false);
+        PROP_BOOL_OVERRIDES.put("debug.force_low_ram", false);
+        PROP_BOOL_OVERRIDES.put("persist.vivo.opsz.lowram", false);
         PROP_BOOL_OVERRIDES.put("debug.disable_pickup_anim", false);
+        PROP_BOOL_OVERRIDES.put("ro.vivo.promotion_disable_default_state", false);
+        PROP_BOOL_OVERRIDES.put("persist.debug.qs_close_all_effect", false);
     }
 
     public static void install(ClassLoader cl, final String pkg) {
-        hookLauncherAnimationGates(cl, pkg);
-        hookSystemUIAnimationGates(cl, pkg);
+        hookLauncherGates(cl, pkg);
+        hookSystemUIAndPluginGates(cl, pkg);
+        hookFrameworkAndServiceGates(cl, pkg);
         hookFtFeature(cl, pkg);
         hookSystemProperties(cl, pkg);
-        hookFtBuildTier(cl, pkg);
-        hookSpringKit(cl, pkg);
+        hookFtBuild(cl, pkg);
+        hookSpringKit(cl);
         hookLowRam(cl);
     }
 
-    private static void hookLauncherAnimationGates(ClassLoader cl, final String pkg) {
-        Class<?> featureUtils = XposedHelpers.findClassIfExists(
-                "com.android.quickstep.utils.FeatureUtils", cl);
-        if (featureUtils != null) {
-            try {
-                XposedBridge.hookAllMethods(featureUtils, "getAnimationGrade",
-                        XC_MethodReplacement.returnConstant(1));
-                XposedBridge.hookAllMethods(featureUtils, "isAnimationGrade1",
-                        XC_MethodReplacement.returnConstant(true));
-                XposedBridge.hookAllMethods(featureUtils, "isAnimationGrade2",
-                        XC_MethodReplacement.returnConstant(false));
-                XposedBridge.hookAllMethods(featureUtils, "isAnimationGrade3",
-                        XC_MethodReplacement.returnConstant(false));
-                XposedBridge.hookAllMethods(featureUtils, "isAnimationGrade3Or4",
-                        XC_MethodReplacement.returnConstant(false));
-                XposedBridge.hookAllMethods(featureUtils, "isAnimationGrade4",
-                        XC_MethodReplacement.returnConstant(false));
-                XposedBridge.hookAllMethods(featureUtils, "shouldSupportAnimationTrial",
-                        XC_MethodReplacement.returnConstant(true));
-                XposedBridge.log(HookEntry.TAG + ": Forced FeatureUtils AnimationGrade -> 1 in " + pkg);
-            } catch (Throwable t) {
-                XposedBridge.log(HookEntry.TAG + ": FeatureUtils hook err: " + t);
-            }
-        }
+    private static void hookConst(ClassLoader cl, String className, String methodName, Object value, String pkg) {
+        Class<?> cls = XposedHelpers.findClassIfExists(className, cl);
+        if (cls == null) return;
+        try {
+            XposedBridge.hookAllMethods(cls, methodName, XC_MethodReplacement.returnConstant(value));
+            XposedBridge.log(HookEntry.TAG + ": Hooked " + cls.getSimpleName() + "." + methodName + " -> " + value + " (" + pkg + ")");
+        } catch (Throwable ignored) {}
+    }
 
-        Class<?> qfm = XposedHelpers.findClassIfExists(
-                "com.android.quickstep.perf.QuickstepFeatureManager", cl);
+    private static void hookLauncherGates(ClassLoader cl, final String pkg) {
+        String fu = "com.android.quickstep.utils.FeatureUtils";
+        hookConst(cl, fu, "getAnimationGrade", 1, pkg);
+        hookConst(cl, fu, "isAnimationGrade1", true, pkg);
+        hookConst(cl, fu, "isAnimationGrade2", false, pkg);
+        hookConst(cl, fu, "isAnimationGrade3", false, pkg);
+        hookConst(cl, fu, "isAnimationGrade3Or4", false, pkg);
+        hookConst(cl, fu, "isAnimationGrade4", false, pkg);
+        hookConst(cl, fu, "shouldSupportAnimationTrial", true, pkg);
+
+        Class<?> qfm = XposedHelpers.findClassIfExists("com.android.quickstep.perf.QuickstepFeatureManager", cl);
         if (qfm != null) {
             try {
-                XposedBridge.hookAllMethods(qfm, "isAnimGrade2",
-                        XC_MethodReplacement.returnConstant(false));
+                XposedBridge.hookAllMethods(qfm, "isAnimGrade2", XC_MethodReplacement.returnConstant(false));
                 XposedBridge.hookAllConstructors(qfm, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
@@ -124,53 +140,62 @@ public final class FlagshipAnimOnlyHook {
                         } catch (Throwable ignored) {}
                     }
                 });
-                XposedBridge.log(HookEntry.TAG + ": Hooked QuickstepFeatureManager in " + pkg);
-            } catch (Throwable t) {
-                XposedBridge.log(HookEntry.TAG + ": QuickstepFeatureManager err: " + t);
-            }
+            } catch (Throwable ignored) {}
         }
 
-        Class<?> recentsAnim = XposedHelpers.findClassIfExists(
-                "com.android.quickstep.recents.utils.RecentsOpenAppAnimationUtils", cl);
+        Class<?> recentsAnim = XposedHelpers.findClassIfExists("com.android.quickstep.recents.utils.RecentsOpenAppAnimationUtils", cl);
         if (recentsAnim != null) {
             try {
-                XposedBridge.hookAllMethods(recentsAnim, "isReducedAnimation",
-                        XC_MethodReplacement.returnConstant(false));
-                XposedBridge.hookAllMethods(recentsAnim, "needReducedAnimation",
-                        XC_MethodReplacement.returnConstant(false));
-                XposedBridge.log(HookEntry.TAG + ": Disabled RecentsOpenAppAnimationUtils reduced anim in " + pkg);
+                XposedHelpers.setStaticBooleanField(recentsAnim, "reducedAnimation", false);
             } catch (Throwable ignored) {}
+            hookConst(cl, recentsAnim.getName(), "isReducedAnimation", false, pkg);
+            hookConst(cl, recentsAnim.getName(), "needReducedAnimation", false, pkg);
         }
 
-        Class<?> mwHandler = XposedHelpers.findClassIfExists(
-                "com.android.quickstep.gesture.otheractivity.MultiWindowGestureHandler", cl);
-        if (mwHandler != null) {
-            try {
-                XposedBridge.hookAllMethods(mwHandler, "shouldUseNewAnimForSmallWindow",
-                        XC_MethodReplacement.returnConstant(true));
-            } catch (Throwable ignored) {}
-        }
-
-        Class<?> widgetAnim = XposedHelpers.findClassIfExists(
-                "com.vivo.card.engine.sdk.widget.anim.WidgetBasicAnim", cl);
-        if (widgetAnim != null) {
-            try {
-                XposedBridge.hookAllMethods(widgetAnim, "isSupportSpringAnim",
-                        XC_MethodReplacement.returnConstant(true));
-            } catch (Throwable ignored) {}
-        }
+        hookConst(cl, "com.android.quickstep.gesture.otheractivity.MultiWindowGestureHandler", "shouldUseNewAnimForSmallWindow", true, pkg);
+        hookConst(cl, "com.android.quickstep.sysytemui.VivoIslandController", "supportIIslandInterfaceService", true, pkg);
+        hookConst(cl, "com.vivo.card.engine.sdk.widget.anim.WidgetBasicAnim", "isSupportSpringAnim", true, pkg);
     }
 
-    private static void hookSystemUIAnimationGates(ClassLoader cl, final String pkg) {
-        Class<?> leashUtils = XposedHelpers.findClassIfExists(
-                "com.android.systemui.keyguard.util.WindowLeashUtils", cl);
-        if (leashUtils != null) {
-            try {
-                XposedBridge.hookAllMethods(leashUtils, "isDisableUnlockAnim",
-                        XC_MethodReplacement.returnConstant(false));
-                XposedBridge.log(HookEntry.TAG + ": Forced WindowLeashUtils.isDisableUnlockAnim -> false in " + pkg);
-            } catch (Throwable ignored) {}
-        }
+    private static void hookSystemUIAndPluginGates(ClassLoader cl, final String pkg) {
+        // SystemUI unlock, keyguard & multiwindow transition gates
+        hookConst(cl, "com.android.systemui.keyguard.util.WindowLeashUtils", "isDisableUnlockAnim", false, pkg);
+        hookConst(cl, "com.vivo.keyguard.model.KeyguardWatcher", "isLauncherNoUnlockAnim", false, pkg);
+        hookConst(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isDisableUnlockAnim", false, pkg);
+        hookConst(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isDisableUnlockAnimByBio", false, pkg);
+        hookConst(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isLauncherNoUnlockAnim", false, pkg);
+        hookConst(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "checkForbidOneShot", false, pkg);
+        hookConst(cl, "com.vivo.fastrenderengine.utils.DeviceUtils", "isSupportSystemEffect", true, pkg);
+
+        // SystemUIPlugin QS spring, Control Center, Island, WaveEffect & OS5/6 AOD animations
+        hookConst(cl, "com.vivo.systemuiplugin.systemui.qs.utils.QuickSettingsUtils", "isSupportSpring", true, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", "supportAtomIsland", true, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", "isIslandTextVibrancyEffectDisableDevices", false, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.keyguard.util.PluginPropertiesFacade", "isWaveEffectSupported", true, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.TimeAnimatorRepo", "isSupportOs5AodAnimation", true, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.strategy.MatrixStrategy", "isNeedPlayDeformSpringAnim", true, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.strategy.MatrixStrategy", "needPlayDeformSpringAnim", true, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.keyguard.wallpaper.WallpaperTypeRepo", "isSupportOs5AodAnimation", true, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.keyguard.wallpaper.WallpaperTypeRepo", "isDefaultSupportOs5AodAnimation", true, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.keyguard.wallpaper.WallpaperTypeRepo", "getSupportOs5AodAnimation", true, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.keyguard.appwidget.KeyguardWidgetViewModel", "supportFullAodType", true, pkg);
+        hookConst(cl, "com.vivo.springkit.snap.FlingSnapHelper", "isEnableRebound", true, pkg);
+    }
+
+    private static void hookFrameworkAndServiceGates(ClassLoader cl, final String pkg) {
+        // Wallpaper enter animation, OneShot perf level, Unlock animator & Island
+        hookConst(cl, "com.vivo.framework.pem.VivoStatsImpl", "getWallpaperEnterAnimatorEnable", true, pkg);
+        hookConst(cl, "android.view.VivoViewRootImplImpl", "supportFullAod", true, pkg);
+        hookConst(cl, "com.vivo.vdragdrop.util.SystemUtils", "islandDisable", false, pkg);
+        hookConst(cl, "com.vivoframework.originui.fastrenderengine.com.vivo.fastrenderengine.utils.DeviceUtils", "isSupportSystemEffect", true, pkg);
+        hookConst(cl, "com.vivo.services.rrm.OneShotAnimSettings", "isTargetPerfLevel", true, pkg);
+        hookConst(cl, "com.android.server.wm.VivoWmsImpl", "useUnlockAnimator", true, pkg);
+        hookConst(cl, "com.android.server.wm.SnapshotWindow", "useUnlockAnimator", true, pkg);
+        hookConst(cl, "com.android.server.display.VivoColorFadeImpl", "isColorFadeUnlockAnim", true, pkg);
+        hookConst(cl, "com.android.server.policy.VivoRatioControllerUtilsImpl", "getIsTierProduct", true, pkg);
+        hookConst(cl, "com.android.server.net.watchlist.vivonetevolve.common.MemInfo", "isLowRam4", false, pkg);
+        hookConst(cl, "com.android.server.net.watchlist.vivonetevolve.common.MemInfo", "isLowRam6", false, pkg);
+        hookConst(cl, "com.android.server.net.watchlist.vivonetevolve.common.MemInfo", "isLowRam4Or6", false, pkg);
     }
 
     private static void hookFtFeature(ClassLoader cl, final String pkg) {
@@ -227,9 +252,7 @@ public final class FlagshipAnimOnlyHook {
                     if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof String)) return;
                     String key = (String) param.args[0];
                     if ("ro.system.vivo.tierlevel".equals(key)) {
-                        for (String c : findRealCallers()) {
-                            if (c != null && isBlurCaller(c)) return;
-                        }
+                        if (hasBlurCaller()) return;
                         param.setResult(1);
                         return;
                     }
@@ -246,9 +269,7 @@ public final class FlagshipAnimOnlyHook {
                     if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof String)) return;
                     String key = (String) param.args[0];
                     if ("ro.system.vivo.tierlevel".equals(key)) {
-                        for (String c : findRealCallers()) {
-                            if (c != null && isBlurCaller(c)) return;
-                        }
+                        if (hasBlurCaller()) return;
                         param.setResult("1");
                         return;
                     }
@@ -263,7 +284,7 @@ public final class FlagshipAnimOnlyHook {
         }
     }
 
-    private static void hookFtBuildTier(ClassLoader cl, final String pkg) {
+    private static void hookFtBuild(ClassLoader cl, final String pkg) {
         Class<?> ftBuild = XposedHelpers.findClassIfExists("android.os.FtBuild", cl);
         if (ftBuild == null) return;
 
@@ -271,19 +292,24 @@ public final class FlagshipAnimOnlyHook {
             XposedBridge.hookAllMethods(ftBuild, "getTierLevel", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    String[] callers = findRealCallers();
-                    for (String c : callers) {
-                        if (c != null && isBlurCaller(c)) {
-                            if (sTierBlockLogs.getAndIncrement() < 10) {
-                                XposedBridge.log(HookEntry.TAG + ": Kept Tier 3 for blur in " + pkg + " <- " + c);
-                            }
-                            return;
+                    if (hasBlurCaller()) {
+                        if (sTierBlockLogs.getAndIncrement() < 10) {
+                            XposedBridge.log(HookEntry.TAG + ": Kept Tier 3 for blur in " + pkg);
                         }
+                        return;
                     }
                     param.setResult(1);
-                    if (sTierGrantLogs.getAndIncrement() < 12) {
-                        XposedBridge.log(HookEntry.TAG + ": Granted Tier 1 in " + pkg + " <- " + callers[0]);
+                    if (sTierGrantLogs.getAndIncrement() < 10) {
+                        XposedBridge.log(HookEntry.TAG + ": Granted Tier 1 in " + pkg);
                     }
+                }
+            });
+
+            XposedBridge.hookAllMethods(ftBuild, "isFlagshipMachine", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (hasBlurCaller()) return;
+                    param.setResult(true);
                 }
             });
         } catch (Throwable t) {
@@ -291,24 +317,18 @@ public final class FlagshipAnimOnlyHook {
         }
     }
 
-    private static void hookSpringKit(ClassLoader cl, final String pkg) {
-        Class<?> springCls = XposedHelpers.findClassIfExists(
-                "com.vivo.multilands.springkit.rebound.Spring", cl);
+    private static void hookSpringKit(ClassLoader cl) {
+        Class<?> springCls = XposedHelpers.findClassIfExists("com.vivo.multilands.springkit.rebound.Spring", cl);
         if (springCls != null) {
             try {
-                XposedBridge.hookAllMethods(springCls, "isEnableSmoothSpringBack",
-                        XC_MethodReplacement.returnConstant(true));
+                XposedBridge.hookAllMethods(springCls, "isEnableSmoothSpringBack", XC_MethodReplacement.returnConstant(true));
             } catch (Throwable ignored) {}
         }
-
-        Class<?> scrollerCls = XposedHelpers.findClassIfExists(
-                "com.vivo.multilands.springkit.scorller.ReboundOverScroller", cl);
+        Class<?> scrollerCls = XposedHelpers.findClassIfExists("com.vivo.multilands.springkit.scorller.ReboundOverScroller", cl);
         if (scrollerCls != null) {
             try {
-                XposedBridge.hookAllMethods(scrollerCls, "isEnableSmoothSpringBackX",
-                        XC_MethodReplacement.returnConstant(true));
-                XposedBridge.hookAllMethods(scrollerCls, "isEnableSmoothSpringBackY",
-                        XC_MethodReplacement.returnConstant(true));
+                XposedBridge.hookAllMethods(scrollerCls, "isEnableSmoothSpringBackX", XC_MethodReplacement.returnConstant(true));
+                XposedBridge.hookAllMethods(scrollerCls, "isEnableSmoothSpringBackY", XC_MethodReplacement.returnConstant(true));
             } catch (Throwable ignored) {}
         }
     }
@@ -317,34 +337,20 @@ public final class FlagshipAnimOnlyHook {
         Class<?> amCls = XposedHelpers.findClassIfExists("android.app.ActivityManager", cl);
         if (amCls != null) {
             try {
-                XposedBridge.hookAllMethods(amCls, "isLowRamDevice",
-                        XC_MethodReplacement.returnConstant(false));
-                XposedBridge.hookAllMethods(amCls, "isLowRamDeviceStatic",
-                        XC_MethodReplacement.returnConstant(false));
+                XposedBridge.hookAllMethods(amCls, "isLowRamDevice", XC_MethodReplacement.returnConstant(false));
+                XposedBridge.hookAllMethods(amCls, "isLowRamDeviceStatic", XC_MethodReplacement.returnConstant(false));
             } catch (Throwable ignored) {}
         }
     }
 
-    private static String[] findRealCallers() {
+    private static boolean hasBlurCaller() {
         StackTraceElement[] trace = new Throwable().getStackTrace();
-        String[] result = new String[]{"unknown", null, null, null};
-        int filled = 0;
-        for (int i = 2; i < trace.length && filled < result.length; i++) {
-            String cn = trace[i].getClassName();
-            if (cn.equals("android.os.FtBuild") || cn.startsWith("com.lyfofashu05")) continue;
-            if (cn.startsWith("com.vivo.") || cn.startsWith("com.android.")
-                    || cn.startsWith("com.bbk.") || cn.startsWith("apptransition.")
-                    || cn.startsWith("android.") || cn.startsWith("vivo.")) {
-                result[filled++] = cn + "." + trace[i].getMethodName();
+        int limit = Math.min(trace.length, 14);
+        for (int i = 2; i < limit; i++) {
+            String frame = (trace[i].getClassName() + "." + trace[i].getMethodName()).toLowerCase();
+            for (String deny : BLUR_CALLER_DENY) {
+                if (frame.contains(deny)) return true;
             }
-        }
-        return result;
-    }
-
-    private static boolean isBlurCaller(String caller) {
-        String lower = caller.toLowerCase();
-        for (String deny : BLUR_CALLER_DENY) {
-            if (lower.contains(deny)) return true;
         }
         return false;
     }

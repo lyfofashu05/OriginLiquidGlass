@@ -22,10 +22,10 @@ public class HookEntry implements IXposedHookLoadPackage {
                 || "com.vivo.globalanimation".equals(pkg)
                 || "com.android.launcher3".equals(pkg)
                 || "com.bbk.launcher2".equals(pkg)) {
-            XposedBridge.log(TAG + ": Installing ALL Flagship Animations in " + pkg);
+            XposedBridge.log(TAG + ": Installing FULL OS Flagship Animations in " + pkg);
             FlagshipAnimOnlyHook.install(lpparam.classLoader, pkg);
         } else if ("com.android.systemui".equals(pkg)) {
-            XposedBridge.log(TAG + ": Installing ALL Flagship Animations in SystemUI (+ Plugin watcher)");
+            XposedBridge.log(TAG + ": Installing FULL OS Flagship Animations in SystemUI (+ Plugin watcher)");
             FlagshipAnimOnlyHook.install(lpparam.classLoader, pkg);
             watchSystemUIPluginClassLoader();
         } else if ("com.vivo.systemuiplugin".equals(pkg)) {
@@ -50,6 +50,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                             sHookedPluginLoaders.add(pluginCl);
                         }
                         XposedBridge.log(TAG + ": Captured live SystemUIPlugin ClassLoader -> " + first);
+                        FlagshipAnimOnlyHook.install(pluginCl, "com.vivo.systemuiplugin(dyn)");
                         LockscreenGlassClockHook.install(pluginCl);
                     }
                 }
