@@ -1,5 +1,6 @@
 package com.lyfofashu05.originliquidglass;
 
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -24,7 +25,6 @@ public final class FlagshipAnimOnlyHook {
     private static final Map<String, Boolean> PROP_BOOL_OVERRIDES = new HashMap<>();
 
     static {
-        // Safe animation FtFeatures only (removed systemeffect/waveeffect/fullaod)
         ENABLE_FEATURES.add("vivo.software.asyncanimboost");
         ENABLE_FEATURES.add("vivo.software.baranim");
         ENABLE_FEATURES.add("vivo.software.springlist");
@@ -41,7 +41,6 @@ public final class FlagshipAnimOnlyHook {
         DISABLE_FEATURES.add("vivo.unlock_anim.disable");
         DISABLE_FEATURES.add("vivo.software.disable_island");
 
-        // Hooked ONLY on SystemProperties.getBoolean (never raw get() string)
         PROP_BOOL_OVERRIDES.put("persist.anim.support.app_transition_os6", true);
         PROP_BOOL_OVERRIDES.put("persist.anim.support.app_transition_os6_2", true);
         PROP_BOOL_OVERRIDES.put("persist.anim.support.async_start", true);
@@ -78,36 +77,59 @@ public final class FlagshipAnimOnlyHook {
     }
 
     public static void installPluginOnly(ClassLoader cl, final String pkg) {
-        hookConst(cl, "com.vivo.systemuiplugin.systemui.qs.utils.QuickSettingsUtils", "isSupportSpring", true, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", "supportAtomIsland", true, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.strategy.MatrixStrategy", "isNeedPlayDeformSpringAnim", true, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.strategy.MatrixStrategy", "needPlayDeformSpringAnim", true, pkg);
-        hookConst(cl, "com.vivo.springkit.snap.FlingSnapHelper", "isEnableRebound", true, pkg);
+        hookBool(cl, "com.vivo.systemuiplugin.systemui.qs.utils.QuickSettingsUtils", "isSupportSpring", true, pkg);
+        hookBool(cl, "com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", "supportAtomIsland", true, pkg);
+        hookBool(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.strategy.MatrixStrategy", "isNeedPlayDeformSpringAnim", true, pkg);
+        hookBool(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.strategy.MatrixStrategy", "needPlayDeformSpringAnim", true, pkg);
+        hookBool(cl, "com.vivo.springkit.snap.FlingSnapHelper", "isEnableRebound", true, pkg);
     }
 
-    private static void hookConst(ClassLoader cl, String className, String methodName, Object value, String pkg) {
+    private static void hookBool(ClassLoader cl, String className, String methodName, boolean value, String pkg) {
         Class<?> cls = XposedHelpers.findClassIfExists(className, cl);
         if (cls == null) return;
-        try {
-            XposedBridge.hookAllMethods(cls, methodName, XC_MethodReplacement.returnConstant(value));
-            XposedBridge.log(HookEntry.TAG + ": Hooked " + cls.getSimpleName() + "." + methodName + " -> " + value + " (" + pkg + ")");
-        } catch (Throwable ignored) {}
+        for (Method m : cls.getDeclaredMethods()) {
+            if (!m.getName().equals(methodName)) continue;
+            Class<?> rt = m.getReturnType();
+            if (rt == boolean.class || rt == Boolean.class) {
+                try {
+                    XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(value));
+                    XposedBridge.log(HookEntry.TAG + ": Hooked " + cls.getSimpleName() + "." + methodName + " -> " + value + " (" + pkg + ")");
+                } catch (Throwable ignored) {}
+            } else {
+                XposedBridge.log(HookEntry.TAG + ": Skipped non-boolean " + cls.getSimpleName() + "." + methodName + " returns " + rt.getSimpleName());
+            }
+        }
+    }
+
+    private static void hookInt(ClassLoader cl, String className, String methodName, int value, String pkg) {
+        Class<?> cls = XposedHelpers.findClassIfExists(className, cl);
+        if (cls == null) return;
+        for (Method m : cls.getDeclaredMethods()) {
+            if (!m.getName().equals(methodName)) continue;
+            Class<?> rt = m.getReturnType();
+            if (rt == int.class || rt == Integer.class) {
+                try {
+                    XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(value));
+                    XposedBridge.log(HookEntry.TAG + ": Hooked " + cls.getSimpleName() + "." + methodName + " -> " + value + " (" + pkg + ")");
+                } catch (Throwable ignored) {}
+            }
+        }
     }
 
     private static void hookLauncherGates(ClassLoader cl, final String pkg) {
         String fu = "com.android.quickstep.utils.FeatureUtils";
-        hookConst(cl, fu, "getAnimationGrade", 1, pkg);
-        hookConst(cl, fu, "isAnimationGrade1", true, pkg);
-        hookConst(cl, fu, "isAnimationGrade2", false, pkg);
-        hookConst(cl, fu, "isAnimationGrade3", false, pkg);
-        hookConst(cl, fu, "isAnimationGrade3Or4", false, pkg);
-        hookConst(cl, fu, "isAnimationGrade4", false, pkg);
-        hookConst(cl, fu, "shouldSupportAnimationTrial", true, pkg);
+        hookInt(cl, fu, "getAnimationGrade", 1, pkg);
+        hookBool(cl, fu, "isAnimationGrade1", true, pkg);
+        hookBool(cl, fu, "isAnimationGrade2", false, pkg);
+        hookBool(cl, fu, "isAnimationGrade3", false, pkg);
+        hookBool(cl, fu, "isAnimationGrade3Or4", false, pkg);
+        hookBool(cl, fu, "isAnimationGrade4", false, pkg);
+        hookBool(cl, fu, "shouldSupportAnimationTrial", true, pkg);
 
         Class<?> qfm = XposedHelpers.findClassIfExists("com.android.quickstep.perf.QuickstepFeatureManager", cl);
         if (qfm != null) {
+            hookBool(cl, qfm.getName(), "isAnimGrade2", false, pkg);
             try {
-                XposedBridge.hookAllMethods(qfm, "isAnimGrade2", XC_MethodReplacement.returnConstant(false));
                 XposedBridge.hookAllConstructors(qfm, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
@@ -124,23 +146,23 @@ public final class FlagshipAnimOnlyHook {
         Class<?> recentsAnim = XposedHelpers.findClassIfExists("com.android.quickstep.recents.utils.RecentsOpenAppAnimationUtils", cl);
         if (recentsAnim != null) {
             try { XposedHelpers.setStaticBooleanField(recentsAnim, "reducedAnimation", false); } catch (Throwable ignored) {}
-            hookConst(cl, recentsAnim.getName(), "isReducedAnimation", false, pkg);
-            hookConst(cl, recentsAnim.getName(), "needReducedAnimation", false, pkg);
+            hookBool(cl, recentsAnim.getName(), "isReducedAnimation", false, pkg);
+            hookBool(cl, recentsAnim.getName(), "needReducedAnimation", false, pkg);
         }
 
-        hookConst(cl, "com.android.quickstep.gesture.otheractivity.MultiWindowGestureHandler", "shouldUseNewAnimForSmallWindow", true, pkg);
-        hookConst(cl, "com.android.quickstep.sysytemui.VivoIslandController", "supportIIslandInterfaceService", true, pkg);
-        hookConst(cl, "com.vivo.card.engine.sdk.widget.anim.WidgetBasicAnim", "isSupportSpringAnim", true, pkg);
+        hookBool(cl, "com.android.quickstep.gesture.otheractivity.MultiWindowGestureHandler", "shouldUseNewAnimForSmallWindow", true, pkg);
+        hookBool(cl, "com.android.quickstep.sysytemui.VivoIslandController", "supportIIslandInterfaceService", true, pkg);
+        hookBool(cl, "com.vivo.card.engine.sdk.widget.anim.WidgetBasicAnim", "isSupportSpringAnim", true, pkg);
     }
 
     private static void hookSystemUIGates(ClassLoader cl, final String pkg) {
-        hookConst(cl, "com.android.systemui.keyguard.util.WindowLeashUtils", "isDisableUnlockAnim", false, pkg);
-        hookConst(cl, "com.vivo.keyguard.model.KeyguardWatcher", "isLauncherNoUnlockAnim", false, pkg);
-        hookConst(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isDisableUnlockAnim", false, pkg);
-        hookConst(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isDisableUnlockAnimByBio", false, pkg);
-        hookConst(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isLauncherNoUnlockAnim", false, pkg);
-        hookConst(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "checkForbidOneShot", false, pkg);
-        hookConst(cl, "com.vivo.framework.pem.VivoStatsImpl", "getWallpaperEnterAnimatorEnable", true, pkg);
+        hookBool(cl, "com.android.systemui.keyguard.util.WindowLeashUtils", "isDisableUnlockAnim", false, pkg);
+        hookBool(cl, "com.vivo.keyguard.model.KeyguardWatcher", "isLauncherNoUnlockAnim", false, pkg);
+        hookBool(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isDisableUnlockAnim", false, pkg);
+        hookBool(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isDisableUnlockAnimByBio", false, pkg);
+        hookBool(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isLauncherNoUnlockAnim", false, pkg);
+        hookBool(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "checkForbidOneShot", false, pkg);
+        hookBool(cl, "com.vivo.framework.pem.VivoStatsImpl", "getWallpaperEnterAnimatorEnable", true, pkg);
     }
 
     private static void hookFtFeature(ClassLoader cl, final String pkg) {
@@ -205,17 +227,9 @@ public final class FlagshipAnimOnlyHook {
     }
 
     private static void hookSpringKit(ClassLoader cl) {
-        Class<?> springCls = XposedHelpers.findClassIfExists("com.vivo.multilands.springkit.rebound.Spring", cl);
-        if (springCls != null) {
-            try { XposedBridge.hookAllMethods(springCls, "isEnableSmoothSpringBack", XC_MethodReplacement.returnConstant(true)); } catch (Throwable ignored) {}
-        }
-        Class<?> scrollerCls = XposedHelpers.findClassIfExists("com.vivo.multilands.springkit.scorller.ReboundOverScroller", cl);
-        if (scrollerCls != null) {
-            try {
-                XposedBridge.hookAllMethods(scrollerCls, "isEnableSmoothSpringBackX", XC_MethodReplacement.returnConstant(true));
-                XposedBridge.hookAllMethods(scrollerCls, "isEnableSmoothSpringBackY", XC_MethodReplacement.returnConstant(true));
-            } catch (Throwable ignored) {}
-        }
+        hookBool(cl, "com.vivo.multilands.springkit.rebound.Spring", "isEnableSmoothSpringBack", true, "spring");
+        hookBool(cl, "com.vivo.multilands.springkit.scorller.ReboundOverScroller", "isEnableSmoothSpringBackX", true, "spring");
+        hookBool(cl, "com.vivo.multilands.springkit.scorller.ReboundOverScroller", "isEnableSmoothSpringBackY", true, "spring");
     }
 
     private static boolean hasBlurCaller() {
