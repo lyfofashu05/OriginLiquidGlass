@@ -18,17 +18,20 @@ public class HookEntry implements IXposedHookLoadPackage {
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         String pkg = lpparam.packageName;
-        if ("com.vivo.systemuiplugin".equals(pkg)) {
-            XposedBridge.log(TAG + ": Direct hook com.vivo.systemuiplugin");
-            LockscreenGlassClockHook.install(lpparam.classLoader);
+        if ("android".equals(pkg)
+                || "com.vivo.globalanimation".equals(pkg)
+                || "com.android.launcher3".equals(pkg)
+                || "com.bbk.launcher2".equals(pkg)) {
+            XposedBridge.log(TAG + ": Installing ALL Flagship Animations in " + pkg);
             FlagshipAnimOnlyHook.install(lpparam.classLoader, pkg);
         } else if ("com.android.systemui".equals(pkg)) {
-            XposedBridge.log(TAG + ": Hooking com.android.systemui (+ dynamic SystemUIPlugin watcher)");
+            XposedBridge.log(TAG + ": Installing ALL Flagship Animations in SystemUI (+ Plugin watcher)");
             FlagshipAnimOnlyHook.install(lpparam.classLoader, pkg);
             watchSystemUIPluginClassLoader();
-        } else if ("com.bbk.launcher2".equals(pkg) || "com.android.launcher3".equals(pkg)) {
-            XposedBridge.log(TAG + ": Hooking " + pkg + " (Flagship Anim Only)");
+        } else if ("com.vivo.systemuiplugin".equals(pkg)) {
+            XposedBridge.log(TAG + ": Direct hook com.vivo.systemuiplugin");
             FlagshipAnimOnlyHook.install(lpparam.classLoader, pkg);
+            LockscreenGlassClockHook.install(lpparam.classLoader);
         }
     }
 
