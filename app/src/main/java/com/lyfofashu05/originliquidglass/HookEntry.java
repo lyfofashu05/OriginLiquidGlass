@@ -21,10 +21,10 @@ public class HookEntry implements IXposedHookLoadPackage {
         if ("com.android.launcher3".equals(pkg)
                 || "com.bbk.launcher2".equals(pkg)
                 || "com.vivo.globalanimation".equals(pkg)) {
-            XposedBridge.log(TAG + ": [v1.0.2-safe] Installing Safe Flagship Animations in " + pkg);
+            XposedBridge.log(TAG + ": [v1.0.3-morph] Hooking " + pkg);
             FlagshipAnimOnlyHook.install(lpparam.classLoader, pkg);
         } else if ("com.android.systemui".equals(pkg)) {
-            XposedBridge.log(TAG + ": [v1.0.2-safe] Installing Safe Flagship Animations in SystemUI");
+            XposedBridge.log(TAG + ": [v1.0.3-morph] Hooking SystemUI");
             FlagshipAnimOnlyHook.install(lpparam.classLoader, pkg);
             watchSystemUIPluginClassLoader();
         } else if ("com.vivo.systemuiplugin".equals(pkg)) {
@@ -47,7 +47,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                             if (sHookedPluginLoaders.contains(pluginCl)) return;
                             sHookedPluginLoaders.add(pluginCl);
                         }
-                        XposedBridge.log(TAG + ": [v1.0.2-safe] Captured SystemUIPlugin ClassLoader (plugin-only)");
+                        XposedBridge.log(TAG + ": [v1.0.3-morph] Captured SystemUIPlugin ClassLoader");
                         FlagshipAnimOnlyHook.installPluginOnly(pluginCl, "com.vivo.systemuiplugin(dyn)");
                         LockscreenGlassClockHook.install(pluginCl);
                     }

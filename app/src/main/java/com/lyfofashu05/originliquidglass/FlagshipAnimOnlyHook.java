@@ -1,10 +1,13 @@
 package com.lyfofashu05.originliquidglass;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import de.robv.android.xposed.XC_MethodHook;
@@ -15,6 +18,13 @@ import de.robv.android.xposed.XposedHelpers;
 public final class FlagshipAnimOnlyHook {
     private static final AtomicInteger sTierGrantLogs = new AtomicInteger(0);
     private static final AtomicInteger sFeatLogs = new AtomicInteger(0);
+    private static final AtomicInteger sPerfLogs = new AtomicInteger(0);
+    private static final AtomicInteger sMorphDiagLogs = new AtomicInteger(0);
+    private static final AtomicInteger sPluginMorphDiagLogs = new AtomicInteger(0);
+    private static final AtomicBoolean sMorphOkLogged = new AtomicBoolean(false);
+    private static final AtomicBoolean sPluginMorphOkLogged = new AtomicBoolean(false);
+    private static final AtomicBoolean sSysUiIslandSet = new AtomicBoolean(false);
+    private static final AtomicBoolean sPluginIslandSet = new AtomicBoolean(false);
 
     private static final String[] BLUR_CALLER_DENY = new String[]{
             "blur", "vblur", "scrim", "gaussian", "kawase", "backdrop", "realtimeblur", "vibrancy"
@@ -76,12 +86,83 @@ public final class FlagshipAnimOnlyHook {
         hookSpringKit(cl);
     }
 
-    public static void installPluginOnly(ClassLoader cl, final String pkg) {
-        hookBool(cl, "com.vivo.systemuiplugin.systemui.qs.utils.QuickSettingsUtils", "isSupportSpring", true, pkg);
+    public static void installPluginOnly(final ClassLoader cl, final String pkg) {
+        hookBool(cl, "com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", "isNotSupportTimeAnimation", false, pkg);
         hookBool(cl, "com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", "supportAtomIsland", true, pkg);
+        hookBool(cl, "com.vivo.systemuiplugin.systemui.animation.OriginOSAnimationController", "isEnhanceOriginOSEnable", true, pkg);
+        hookBool(cl, "com.vivo.systemuiplugin.systemui.qs.utils.QuickSettingsUtils", "isSupportSpring", true, pkg);
         hookBool(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.strategy.MatrixStrategy", "isNeedPlayDeformSpringAnim", true, pkg);
         hookBool(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.strategy.MatrixStrategy", "needPlayDeformSpringAnim", true, pkg);
         hookBool(cl, "com.vivo.springkit.snap.FlingSnapHelper", "isEnableRebound", true, pkg);
+
+        final Class<?> qsHeaderCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.systemui.statusbar.header.VivoQSHeader", cl);
+        if (qsHeaderCls != null) {
+            for (Method m : qsHeaderCls.getDeclaredMethods()) {
+                if ("runShortAnimation".equals(m.getName()) && isBoolReturn(m)) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (sPluginIslandSet.compareAndSet(false, true)) {
+                                    setStaticBoolSafe(cl, "com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade",
+                                            "SUPPORT_ISLAND", true, pkg);
+                                }
+                            }
+
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                Object res = param.getResult();
+                                if (Boolean.FALSE.equals(res) && sPluginMorphOkLogged.compareAndSet(false, true)) {
+                                    XposedBridge.log(HookEntry.TAG + ": VivoQSHeader.runShortAnimation=FALSE (Morph ON!)");
+                                } else if (Boolean.TRUE.equals(res) && sPluginMorphDiagLogs.getAndIncrement() < 5) {
+                                    XposedBridge.log(HookEntry.TAG + ": VivoQSHeader.runShortAnimation=true (morph skipped)");
+                                }
+                            }
+                        });
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+    }
+
+    private static boolean isBoolReturn(Method m) {
+        Class<?> rt = m.getReturnType();
+        return rt == boolean.class || rt == Boolean.class;
+    }
+
+    private static boolean isIntReturn(Method m) {
+        Class<?> rt = m.getReturnType();
+        return rt == int.class || rt == Integer.class;
+    }
+
+    private static void setStaticBoolSafe(ClassLoader cl, String className, String fieldName, boolean val, String pkg) {
+        Class<?> cls = XposedHelpers.findClassIfExists(className, cl);
+        if (cls == null) return;
+        try {
+            Field f = cls.getDeclaredField(fieldName);
+            f.setAccessible(true);
+            boolean before = f.getBoolean(null);
+            if (before != val) {
+                f.setBoolean(null, val);
+            }
+            boolean after = f.getBoolean(null);
+            XposedBridge.log(HookEntry.TAG + ": Field " + cls.getSimpleName() + "." + fieldName
+                    + " " + before + " -> " + after + " (" + pkg + ")");
+        } catch (Throwable t) {
+            XposedBridge.log(HookEntry.TAG + ": Field err " + className + "." + fieldName + ": " + t);
+        }
+    }
+
+    private static void clearStaticList(Class<?> cls, String fieldName) {
+        try {
+            Field f = cls.getDeclaredField(fieldName);
+            f.setAccessible(true);
+            f.set(null, Collections.emptyList());
+            XposedBridge.log(HookEntry.TAG + ": Cleared " + cls.getSimpleName() + "." + fieldName);
+        } catch (Throwable t) {
+            XposedBridge.log(HookEntry.TAG + ": Clear list err " + fieldName + ": " + t);
+        }
     }
 
     private static void hookBool(ClassLoader cl, String className, String methodName, boolean value, String pkg) {
@@ -89,14 +170,13 @@ public final class FlagshipAnimOnlyHook {
         if (cls == null) return;
         for (Method m : cls.getDeclaredMethods()) {
             if (!m.getName().equals(methodName)) continue;
-            Class<?> rt = m.getReturnType();
-            if (rt == boolean.class || rt == Boolean.class) {
+            if (isBoolReturn(m)) {
                 try {
                     XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(value));
                     XposedBridge.log(HookEntry.TAG + ": Hooked " + cls.getSimpleName() + "." + methodName + " -> " + value + " (" + pkg + ")");
                 } catch (Throwable ignored) {}
             } else {
-                XposedBridge.log(HookEntry.TAG + ": Skipped non-boolean " + cls.getSimpleName() + "." + methodName + " returns " + rt.getSimpleName());
+                XposedBridge.log(HookEntry.TAG + ": Skipped non-boolean " + cls.getSimpleName() + "." + methodName + " returns " + m.getReturnType().getSimpleName());
             }
         }
     }
@@ -106,8 +186,7 @@ public final class FlagshipAnimOnlyHook {
         if (cls == null) return;
         for (Method m : cls.getDeclaredMethods()) {
             if (!m.getName().equals(methodName)) continue;
-            Class<?> rt = m.getReturnType();
-            if (rt == int.class || rt == Integer.class) {
+            if (isIntReturn(m)) {
                 try {
                     XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(value));
                     XposedBridge.log(HookEntry.TAG + ": Hooked " + cls.getSimpleName() + "." + methodName + " -> " + value + " (" + pkg + ")");
@@ -125,22 +204,50 @@ public final class FlagshipAnimOnlyHook {
         hookBool(cl, fu, "isAnimationGrade3Or4", false, pkg);
         hookBool(cl, fu, "isAnimationGrade4", false, pkg);
         hookBool(cl, fu, "shouldSupportAnimationTrial", true, pkg);
+        hookInt(cl, "n1.gdc", "gda", 1, pkg);
 
-        Class<?> qfm = XposedHelpers.findClassIfExists("com.android.quickstep.perf.QuickstepFeatureManager", cl);
+        final Class<?> qfm = XposedHelpers.findClassIfExists("com.android.quickstep.perf.QuickstepFeatureManager", cl);
         if (qfm != null) {
             hookBool(cl, qfm.getName(), "isAnimGrade2", false, pkg);
             try {
                 XposedBridge.hookAllConstructors(qfm, new XC_MethodHook() {
                     @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        // Clear platform/product downgrade lists BEFORE initByPlatform() & initByProduct() run
+                        clearStaticList(qfm, "ANIM_LOW1_PLATFORMS");
+                        clearStaticList(qfm, "ANIM2_PLATFORMS");
+                        clearStaticList(qfm, "G4_PRODUCT");
+                    }
+
+                    @Override
                     protected void afterHookedMethod(MethodHookParam param) {
+                        Object inst = param.thisObject;
                         try {
-                            int orig = XposedHelpers.getIntField(param.thisObject, "mPlatformAnimLevel");
-                            XposedHelpers.setIntField(param.thisObject, "mPlatformAnimLevel", 1);
-                            XposedBridge.log(HookEntry.TAG + ": QuickstepFeatureManager mPlatformAnimLevel " + orig + " -> 1");
-                        } catch (Throwable ignored) {}
+                            int origGrade = XposedHelpers.getIntField(inst, "mAnimGrade");
+                            Object platLevel = XposedHelpers.getObjectField(inst, "mPlatformAnimLevel");
+                            boolean anim2 = XposedHelpers.getBooleanField(inst, "mIsAnim2Support");
+                            boolean forbidSpring = XposedHelpers.getBooleanField(inst, "mIsForbidRecentSpring");
+                            boolean disableScale = XposedHelpers.getBooleanField(inst, "mIsLauncherDisableScale");
+                            boolean disableRound = XposedHelpers.getBooleanField(inst, "mIsDisableRoundRadius");
+                            XposedBridge.log(HookEntry.TAG + ": QFM after init: mAnimGrade=" + origGrade
+                                    + ", mPlatformAnimLevel='" + platLevel
+                                    + "', mIsAnim2Support=" + anim2
+                                    + ", forbidSpring=" + forbidSpring
+                                    + ", disableScale=" + disableScale
+                                    + ", disableRound=" + disableRound);
+
+                            XposedHelpers.setIntField(inst, "mAnimGrade", 1);
+                            XposedHelpers.setBooleanField(inst, "mIsForbidRecentSpring", false);
+                            XposedHelpers.setBooleanField(inst, "mIsLauncherDisableScale", false);
+                            XposedHelpers.setBooleanField(inst, "mIsDisableRoundRadius", false);
+                        } catch (Throwable t) {
+                            XposedBridge.log(HookEntry.TAG + ": QFM field fix err: " + t);
+                        }
                     }
                 });
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                XposedBridge.log(HookEntry.TAG + ": QFM ctor hook err: " + t);
+            }
         }
 
         Class<?> recentsAnim = XposedHelpers.findClassIfExists("com.android.quickstep.recents.utils.RecentsOpenAppAnimationUtils", cl);
@@ -155,7 +262,7 @@ public final class FlagshipAnimOnlyHook {
         hookBool(cl, "com.vivo.card.engine.sdk.widget.anim.WidgetBasicAnim", "isSupportSpringAnim", true, pkg);
     }
 
-    private static void hookSystemUIGates(ClassLoader cl, final String pkg) {
+    private static void hookSystemUIGates(final ClassLoader cl, final String pkg) {
         hookBool(cl, "com.android.systemui.keyguard.util.WindowLeashUtils", "isDisableUnlockAnim", false, pkg);
         hookBool(cl, "com.vivo.keyguard.model.KeyguardWatcher", "isLauncherNoUnlockAnim", false, pkg);
         hookBool(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isDisableUnlockAnim", false, pkg);
@@ -163,6 +270,69 @@ public final class FlagshipAnimOnlyHook {
         hookBool(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isLauncherNoUnlockAnim", false, pkg);
         hookBool(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "checkForbidOneShot", false, pkg);
         hookBool(cl, "com.vivo.framework.pem.VivoStatsImpl", "getWallpaperEnterAnimatorEnable", true, pkg);
+        hookBool(cl, "com.vivo.systemui.animation.OriginOSAnimationController", "shouldRunAnimate", true, pkg);
+
+        // Bump SystemPropertiesFacade.getPerformanceLevel() only if it's <= 40 (blocks QS clock morph)
+        Class<?> facade = XposedHelpers.findClassIfExists("com.vivo.common.utils.SystemPropertiesFacade", cl);
+        if (facade != null) {
+            for (Method m : facade.getDeclaredMethods()) {
+                if ("getPerformanceLevel".equals(m.getName()) && isIntReturn(m)) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                Object res = param.getResult();
+                                if (res instanceof Integer) {
+                                    int val = (Integer) res;
+                                    if (sPerfLogs.getAndIncrement() < 5) {
+                                        XposedBridge.log(HookEntry.TAG + ": getPerformanceLevel orig=" + val + " (" + pkg + ")");
+                                    }
+                                    if (val <= 40) {
+                                        param.setResult(90);
+                                    }
+                                }
+                            }
+                        });
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+
+        // Control Center Clock Morph controller hook & diagnostics
+        final Class<?> qsHdrAnim = XposedHelpers.findClassIfExists(
+                "com.vivo.systemui.animation.header.VivoQsHeaderTransitionAnimationController", cl);
+        if (qsHdrAnim != null) {
+            for (Method m : qsHdrAnim.getDeclaredMethods()) {
+                if ("enableAnimation".equals(m.getName()) && isBoolReturn(m)) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (sSysUiIslandSet.compareAndSet(false, true)) {
+                                    setStaticBoolSafe(cl, "com.vivo.common.utils.SystemPropertiesFacade",
+                                            "SUPPORT_ISLAND", true, pkg);
+                                }
+                            }
+
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                Object r = param.getResult();
+                                if (Boolean.TRUE.equals(r) && sMorphOkLogged.compareAndSet(false, true)) {
+                                    XposedBridge.log(HookEntry.TAG + ": enableAnimation=TRUE (QS Clock Morph UNLOCKED!)");
+                                } else if (Boolean.FALSE.equals(r) && sMorphDiagLogs.getAndIncrement() < 5) {
+                                    try {
+                                        boolean ks = (Boolean) XposedHelpers.callStaticMethod(qsHdrAnim, "isKeyguardShowing");
+                                        boolean qse = XposedHelpers.getBooleanField(param.thisObject, "mQSCenterExpand");
+                                        boolean sps = XposedHelpers.getBooleanField(param.thisObject, "mSpsOn");
+                                        XposedBridge.log(HookEntry.TAG + ": enableAnimation=false [keyguard=" + ks + ", qsCenterExpand=" + qse + ", sps=" + sps + "]");
+                                    } catch (Throwable ignored) {}
+                                }
+                            }
+                        });
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
     }
 
     private static void hookFtFeature(ClassLoader cl, final String pkg) {
