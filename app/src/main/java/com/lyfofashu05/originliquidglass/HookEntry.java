@@ -18,6 +18,11 @@ public class HookEntry implements IXposedHookLoadPackage {
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         String pkg = lpparam.packageName;
+        if ("android".equals(pkg)) {
+            XposedBridge.log(TAG + ": [v1.0.6-svc-wp] Installing WallpaperController hook in system_server");
+            SystemServerWallpaperHook.install(lpparam.classLoader);
+            return;
+        }
         if ("com.android.launcher3".equals(pkg)
                 || "com.bbk.launcher2".equals(pkg)
                 || "com.vivo.globalanimation".equals(pkg)) {
