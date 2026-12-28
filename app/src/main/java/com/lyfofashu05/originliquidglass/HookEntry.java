@@ -56,7 +56,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                         }
                         XposedBridge.log(TAG + ": [v1.0.3-morph] Captured SystemUIPlugin ClassLoader");
                         LauncherWallpaperScaleHook.install(pluginCl, "com.vivo.systemuiplugin(dyn)");
-                        installPluginOnly(pluginCl, "com.vivo.systemuiplugin(dyn)");
+                        FlagshipAnimOnlyHook.installPluginOnly(pluginCl, "com.vivo.systemuiplugin(dyn)");
                         LockscreenGlassClockHook.install(pluginCl);
                     }
                 }
