@@ -83,6 +83,13 @@ public final class FlagshipAnimOnlyHook {
         hookSystemProperties(cl, pkg);
         hookFtBuildTier(cl, pkg);
         hookSpringKit(cl, pkg);
+        Class<?> amCls = XposedHelpers.findClassIfExists("android.app.ActivityManager", cl);
+        if (amCls != null) {
+            try {
+                XposedBridge.hookAllMethods(amCls, "isLowRamDevice",
+                        XC_MethodReplacement.returnConstant(false));
+            } catch (Throwable ignored) {}
+        }
     }
 
     private static void hookLauncherAnimationGrade(ClassLoader cl, final String pkg) {
@@ -184,6 +191,13 @@ public final class FlagshipAnimOnlyHook {
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof String)) return;
                     String key = (String) param.args[0];
+                    if ("ro.system.vivo.tierlevel".equals(key)) {
+                        for (String c : findRealCallers()) {
+                            if (c != null && isBlurCaller(c)) return;
+                        }
+                        param.setResult(1);
+                        return;
+                    }
                     Boolean override = PROP_BOOL_OVERRIDES.get(key);
                     if (override != null) {
                         param.setResult(override ? 1 : 0);
@@ -196,6 +210,13 @@ public final class FlagshipAnimOnlyHook {
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof String)) return;
                     String key = (String) param.args[0];
+                    if ("ro.system.vivo.tierlevel".equals(key)) {
+                        for (String c : findRealCallers()) {
+                            if (c != null && isBlurCaller(c)) return;
+                        }
+                        param.setResult("1");
+                        return;
+                    }
                     Boolean override = PROP_BOOL_OVERRIDES.get(key);
                     if (override != null) {
                         param.setResult(override ? "true" : "false");
