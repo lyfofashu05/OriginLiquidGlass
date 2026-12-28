@@ -26,7 +26,6 @@ public final class FlagshipAnimOnlyHook {
     private static final Map<String, Boolean> PROP_BOOL_OVERRIDES = new HashMap<>();
 
     static {
-        // FtFeature flags to force TRUE (all flagship animations & effects, NO heavy blur)
         ENABLE_FEATURES.add("vivo.software.systemeffect");
         ENABLE_FEATURES.add("vivo.software.asyncanimboost");
         ENABLE_FEATURES.add("vivo.software.baranim");
@@ -41,12 +40,10 @@ public final class FlagshipAnimOnlyHook {
         ENABLE_FEATURES.add("vivo.widget.support.start.anim.widget_screenshot");
         ENABLE_FEATURES.add("vivo.preanimation_opt");
 
-        // FtFeature flags to force FALSE (disable animation blockers)
         DISABLE_FEATURES.add("vivo.software.no.animation.horizontal.swipe");
         DISABLE_FEATURES.add("vivo.unlock_anim.disable");
         DISABLE_FEATURES.add("vivo.software.disable_island");
 
-        // SystemProperties boolean overrides (keep frame_blur untouched to prevent lag)
         PROP_BOOL_OVERRIDES.put("persist.anim.support.app_transition_os6", true);
         PROP_BOOL_OVERRIDES.put("persist.anim.support.app_transition_os6_2", true);
         PROP_BOOL_OVERRIDES.put("persist.anim.support.async_start", true);
@@ -71,28 +68,22 @@ public final class FlagshipAnimOnlyHook {
         PROP_BOOL_OVERRIDES.put("debug.animboost.shellstartingsurface", true);
         PROP_BOOL_OVERRIDES.put("ro.vivo.launcher_keyguard_aod.anim", true);
 
-        // Turn OFF animation reducers/disablers
         PROP_BOOL_OVERRIDES.put("sys.recent.reduced_animation", false);
         PROP_BOOL_OVERRIDES.put("ro.vivo.unlock_anim.disable", false);
         PROP_BOOL_OVERRIDES.put("debug.disable_pickup_anim", false);
     }
 
     public static void install(ClassLoader cl, final String pkg) {
-        hookLauncherAnimationGrade(cl, pkg);
+        hookLauncherAnimationGates(cl, pkg);
+        hookSystemUIAnimationGates(cl, pkg);
         hookFtFeature(cl, pkg);
         hookSystemProperties(cl, pkg);
         hookFtBuildTier(cl, pkg);
         hookSpringKit(cl, pkg);
-        Class<?> amCls = XposedHelpers.findClassIfExists("android.app.ActivityManager", cl);
-        if (amCls != null) {
-            try {
-                XposedBridge.hookAllMethods(amCls, "isLowRamDevice",
-                        XC_MethodReplacement.returnConstant(false));
-            } catch (Throwable ignored) {}
-        }
+        hookLowRam(cl);
     }
 
-    private static void hookLauncherAnimationGrade(ClassLoader cl, final String pkg) {
+    private static void hookLauncherAnimationGates(ClassLoader cl, final String pkg) {
         Class<?> featureUtils = XposedHelpers.findClassIfExists(
                 "com.android.quickstep.utils.FeatureUtils", cl);
         if (featureUtils != null) {
@@ -111,10 +102,44 @@ public final class FlagshipAnimOnlyHook {
                         XC_MethodReplacement.returnConstant(false));
                 XposedBridge.hookAllMethods(featureUtils, "shouldSupportAnimationTrial",
                         XC_MethodReplacement.returnConstant(true));
-                XposedBridge.log(HookEntry.TAG + ": Forced Launcher AnimationGrade -> 1 (Flagship) in " + pkg);
+                XposedBridge.log(HookEntry.TAG + ": Forced FeatureUtils AnimationGrade -> 1 in " + pkg);
             } catch (Throwable t) {
                 XposedBridge.log(HookEntry.TAG + ": FeatureUtils hook err: " + t);
             }
+        }
+
+        Class<?> qfm = XposedHelpers.findClassIfExists(
+                "com.android.quickstep.perf.QuickstepFeatureManager", cl);
+        if (qfm != null) {
+            try {
+                XposedBridge.hookAllMethods(qfm, "isAnimGrade2",
+                        XC_MethodReplacement.returnConstant(false));
+                XposedBridge.hookAllConstructors(qfm, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            int orig = XposedHelpers.getIntField(param.thisObject, "mPlatformAnimLevel");
+                            XposedHelpers.setIntField(param.thisObject, "mPlatformAnimLevel", 1);
+                            XposedBridge.log(HookEntry.TAG + ": QuickstepFeatureManager mPlatformAnimLevel " + orig + " -> 1");
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                XposedBridge.log(HookEntry.TAG + ": Hooked QuickstepFeatureManager in " + pkg);
+            } catch (Throwable t) {
+                XposedBridge.log(HookEntry.TAG + ": QuickstepFeatureManager err: " + t);
+            }
+        }
+
+        Class<?> recentsAnim = XposedHelpers.findClassIfExists(
+                "com.android.quickstep.recents.utils.RecentsOpenAppAnimationUtils", cl);
+        if (recentsAnim != null) {
+            try {
+                XposedBridge.hookAllMethods(recentsAnim, "isReducedAnimation",
+                        XC_MethodReplacement.returnConstant(false));
+                XposedBridge.hookAllMethods(recentsAnim, "needReducedAnimation",
+                        XC_MethodReplacement.returnConstant(false));
+                XposedBridge.log(HookEntry.TAG + ": Disabled RecentsOpenAppAnimationUtils reduced anim in " + pkg);
+            } catch (Throwable ignored) {}
         }
 
         Class<?> mwHandler = XposedHelpers.findClassIfExists(
@@ -136,6 +161,18 @@ public final class FlagshipAnimOnlyHook {
         }
     }
 
+    private static void hookSystemUIAnimationGates(ClassLoader cl, final String pkg) {
+        Class<?> leashUtils = XposedHelpers.findClassIfExists(
+                "com.android.systemui.keyguard.util.WindowLeashUtils", cl);
+        if (leashUtils != null) {
+            try {
+                XposedBridge.hookAllMethods(leashUtils, "isDisableUnlockAnim",
+                        XC_MethodReplacement.returnConstant(false));
+                XposedBridge.log(HookEntry.TAG + ": Forced WindowLeashUtils.isDisableUnlockAnim -> false in " + pkg);
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private static void hookFtFeature(ClassLoader cl, final String pkg) {
         Class<?> ftFeature = XposedHelpers.findClassIfExists("android.util.FtFeature", cl);
         if (ftFeature == null) return;
@@ -144,9 +181,7 @@ public final class FlagshipAnimOnlyHook {
             XposedBridge.hookAllMethods(ftFeature, "isFeatureSupport", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof String)) {
-                        return;
-                    }
+                    if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof String)) return;
                     String feat = (String) param.args[0];
                     if (ENABLE_FEATURES.contains(feat)) {
                         param.setResult(true);
@@ -278,6 +313,18 @@ public final class FlagshipAnimOnlyHook {
         }
     }
 
+    private static void hookLowRam(ClassLoader cl) {
+        Class<?> amCls = XposedHelpers.findClassIfExists("android.app.ActivityManager", cl);
+        if (amCls != null) {
+            try {
+                XposedBridge.hookAllMethods(amCls, "isLowRamDevice",
+                        XC_MethodReplacement.returnConstant(false));
+                XposedBridge.hookAllMethods(amCls, "isLowRamDeviceStatic",
+                        XC_MethodReplacement.returnConstant(false));
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private static String[] findRealCallers() {
         StackTraceElement[] trace = new Throwable().getStackTrace();
         String[] result = new String[]{"unknown", null, null, null};
@@ -285,7 +332,6 @@ public final class FlagshipAnimOnlyHook {
         for (int i = 2; i < trace.length && filled < result.length; i++) {
             String cn = trace[i].getClassName();
             if (cn.equals("android.os.FtBuild") || cn.startsWith("com.lyfofashu05")) continue;
-            // Only accept real Android/Vivo/Launcher frames (skips obfuscated LSPosed frames like t.intercept)
             if (cn.startsWith("com.vivo.") || cn.startsWith("com.android.")
                     || cn.startsWith("com.bbk.") || cn.startsWith("apptransition.")
                     || cn.startsWith("android.") || cn.startsWith("vivo.")) {
