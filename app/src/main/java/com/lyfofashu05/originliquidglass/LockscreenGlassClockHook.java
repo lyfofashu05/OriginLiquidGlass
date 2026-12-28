@@ -7,21 +7,23 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 public final class LockscreenGlassClockHook {
     private static final int TAG_LAST_HEIGHT = 0x7F0A1701;
+    private static final AtomicBoolean sDumpedHierarchy = new AtomicBoolean(false);
 
-    // A17 Liquid Glass vertical refraction gradient: bright specular top -> translucent body -> crisp bottom edge
     private static final int[] GLASS_COLORS = new int[]{
-            0xF0FFFFFF, // Top specular highlight
-            0x8CE8F4FF, // Translucent upper glass
-            0x5AD0E6FF, // Frosted mid-body
-            0xD6FFFFFF  // Bottom specular rim
+            0xF5FFFFFF,
+            0x8CE8F4FF,
+            0x55CFE6FF,
+            0xDCFFFFFF
     };
-    private static final float[] GLASS_POSITIONS = new float[]{0.0f, 0.32f, 0.72f, 1.0f};
+    private static final float[] GLASS_POSITIONS = new float[]{0.0f, 0.30f, 0.70f, 1.0f};
 
     public static void install(ClassLoader cl) {
         hookTimeView(cl);
@@ -32,7 +34,7 @@ public final class LockscreenGlassClockHook {
         Class<?> timeViewCls = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.keyguard.time.TimeView", cl);
         if (timeViewCls == null) {
-            XposedBridge.log(HookEntry.TAG + ": TimeView not found");
+            XposedBridge.log(HookEntry.TAG + ": TimeView not found in this ClassLoader");
             return;
         }
 
@@ -40,17 +42,23 @@ public final class LockscreenGlassClockHook {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 if (param.thisObject instanceof View) {
-                    applyGlassRecursive((View) param.thisObject);
+                    View root = (View) param.thisObject;
+                    if (sDumpedHierarchy.compareAndSet(false, true)) {
+                        StringBuilder sb = new StringBuilder("TimeView tree: ");
+                        dumpTree(root, sb, 0);
+                        XposedBridge.log(HookEntry.TAG + ": " + sb);
+                    }
+                    applyGlassRecursive(root);
                 }
             }
         };
 
-        for (String method : new String[]{"updateTimeColor", "setTimeViewColorDirectly", "onLayout", "onFinishInflate"}) {
+        for (String method : new String[]{"updateTimeColor", "setTimeViewColorDirectly", "onLayout", "onFinishInflate", "onAttachedToWindow"}) {
             try {
                 XposedBridge.hookAllMethods(timeViewCls, method, applyGlassHook);
             } catch (Throwable ignored) {}
         }
-        XposedBridge.log(HookEntry.TAG + ": Lockscreen TimeView Liquid Glass hooks installed");
+        XposedBridge.log(HookEntry.TAG + ": Lockscreen TimeView Liquid Glass hooks installed!");
     }
 
     private static void hookTimeColorHelper(ClassLoader cl) {
@@ -63,10 +71,10 @@ public final class LockscreenGlassClockHook {
             protected void afterHookedMethod(MethodHookParam param) {
                 Object res = param.getResult();
                 if (res instanceof Float) {
-                    param.setResult(0.82f);
+                    param.setResult(0.80f);
                 } else if (res instanceof Integer) {
                     int val = (Integer) res;
-                    if (val > 0 && val <= 255) param.setResult(210);
+                    if (val > 0 && val <= 255) param.setResult(204);
                 }
             }
         };
@@ -75,6 +83,21 @@ public final class LockscreenGlassClockHook {
             XposedBridge.hookAllMethods(helperCls, "getBlurGlassAlpha", alphaTuner);
             XposedBridge.hookAllMethods(helperCls, "getReverseGlassAlpha", alphaTuner);
         } catch (Throwable ignored) {}
+    }
+
+    private static void dumpTree(View v, StringBuilder sb, int depth) {
+        if (v == null || depth > 4) return;
+        sb.append("[").append(depth).append(":").append(v.getClass().getSimpleName());
+        if (v instanceof TextView) {
+            sb.append("(TV:'").append(((TextView) v).getText()).append("')");
+        }
+        sb.append("] ");
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                dumpTree(vg.getChildAt(i), sb, depth + 1);
+            }
+        }
     }
 
     private static void applyGlassRecursive(View root) {
@@ -106,8 +129,7 @@ public final class LockscreenGlassClockHook {
             paint.setShader(shader);
             tv.setTag(TAG_LAST_HEIGHT, h);
         }
-        // Subtle depth shadow for legibility on bright wallpapers (zero blur overhead)
-        tv.setShadowLayer(8f, 0f, 3f, 0x48000000);
+        tv.setShadowLayer(9f, 0f, 3f, 0x52000000);
         tv.invalidate();
     }
 }
