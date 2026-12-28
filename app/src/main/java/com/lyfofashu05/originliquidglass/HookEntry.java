@@ -18,19 +18,17 @@ public class HookEntry implements IXposedHookLoadPackage {
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         String pkg = lpparam.packageName;
-        if ("android".equals(pkg)
-                || "com.vivo.globalanimation".equals(pkg)
-                || "com.android.launcher3".equals(pkg)
-                || "com.bbk.launcher2".equals(pkg)) {
-            XposedBridge.log(TAG + ": Installing FULL OS Flagship Animations in " + pkg);
+        if ("com.android.launcher3".equals(pkg)
+                || "com.bbk.launcher2".equals(pkg)
+                || "com.vivo.globalanimation".equals(pkg)) {
+            XposedBridge.log(TAG + ": Installing Safe Flagship Animations in " + pkg);
             FlagshipAnimOnlyHook.install(lpparam.classLoader, pkg);
         } else if ("com.android.systemui".equals(pkg)) {
-            XposedBridge.log(TAG + ": Installing FULL OS Flagship Animations in SystemUI (+ Plugin watcher)");
+            XposedBridge.log(TAG + ": Installing Safe Flagship Animations in SystemUI");
             FlagshipAnimOnlyHook.install(lpparam.classLoader, pkg);
             watchSystemUIPluginClassLoader();
         } else if ("com.vivo.systemuiplugin".equals(pkg)) {
-            XposedBridge.log(TAG + ": Direct hook com.vivo.systemuiplugin");
-            FlagshipAnimOnlyHook.install(lpparam.classLoader, pkg);
+            FlagshipAnimOnlyHook.installPluginOnly(lpparam.classLoader, pkg);
             LockscreenGlassClockHook.install(lpparam.classLoader);
         }
     }
@@ -49,8 +47,8 @@ public class HookEntry implements IXposedHookLoadPackage {
                             if (sHookedPluginLoaders.contains(pluginCl)) return;
                             sHookedPluginLoaders.add(pluginCl);
                         }
-                        XposedBridge.log(TAG + ": Captured live SystemUIPlugin ClassLoader -> " + first);
-                        FlagshipAnimOnlyHook.install(pluginCl, "com.vivo.systemuiplugin(dyn)");
+                        XposedBridge.log(TAG + ": Captured SystemUIPlugin ClassLoader (plugin-only hooks)");
+                        FlagshipAnimOnlyHook.installPluginOnly(pluginCl, "com.vivo.systemuiplugin(dyn)");
                         LockscreenGlassClockHook.install(pluginCl);
                     }
                 }

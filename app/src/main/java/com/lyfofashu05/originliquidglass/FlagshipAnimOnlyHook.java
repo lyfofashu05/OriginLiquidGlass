@@ -13,9 +13,7 @@ import de.robv.android.xposed.XposedHelpers;
 
 public final class FlagshipAnimOnlyHook {
     private static final AtomicInteger sTierGrantLogs = new AtomicInteger(0);
-    private static final AtomicInteger sTierBlockLogs = new AtomicInteger(0);
     private static final AtomicInteger sFeatLogs = new AtomicInteger(0);
-    private static final AtomicInteger sPropLogs = new AtomicInteger(0);
 
     private static final String[] BLUR_CALLER_DENY = new String[]{
             "blur", "vblur", "scrim", "gaussian", "kawase", "backdrop", "realtimeblur", "vibrancy"
@@ -26,33 +24,24 @@ public final class FlagshipAnimOnlyHook {
     private static final Map<String, Boolean> PROP_BOOL_OVERRIDES = new HashMap<>();
 
     static {
-        // All animation, spring, transition, island, AOD & system effect FtFeatures (NO heavy blur)
-        ENABLE_FEATURES.add("vivo.software.systemeffect");
+        // Safe animation FtFeatures only (removed systemeffect/waveeffect/fullaod)
         ENABLE_FEATURES.add("vivo.software.asyncanimboost");
         ENABLE_FEATURES.add("vivo.software.baranim");
         ENABLE_FEATURES.add("vivo.software.springlist");
         ENABLE_FEATURES.add("vivo.software.springeffect");
         ENABLE_FEATURES.add("vivo.software.transitionroundcorner");
-        ENABLE_FEATURES.add("vivo.software.waveeffect");
-        ENABLE_FEATURES.add("vivo.software.gloanimation.lighteffectmusic");
         ENABLE_FEATURES.add("vivo.support.island");
-        ENABLE_FEATURES.add("vivo.notification.ISLAND_NOTI_SUPPORT");
-        ENABLE_FEATURES.add("vivo.keyguard_full_aod.enable");
-        ENABLE_FEATURES.add("vivo.launcher_keyguard_aod.anim");
         ENABLE_FEATURES.add("vivo.recents.platformAnim");
         ENABLE_FEATURES.add("vivo.multiwindow_split_switch_anim");
         ENABLE_FEATURES.add("vivo.multiwindow_splittofull_anim");
         ENABLE_FEATURES.add("vivo.widget.support.start.anim.widget_screenshot");
         ENABLE_FEATURES.add("vivo.preanimation_opt");
-        ENABLE_FEATURES.add("vivo.animation.custom");
-        ENABLE_FEATURES.add("vivo.NotOccludesParentActivity_run_bbklauncherAnim");
 
-        // Disable animation blockers
         DISABLE_FEATURES.add("vivo.software.no.animation.horizontal.swipe");
         DISABLE_FEATURES.add("vivo.unlock_anim.disable");
         DISABLE_FEATURES.add("vivo.software.disable_island");
 
-        // SystemProperties boolean overrides (keep frame_blur / dyblur / background_blur untouched)
+        // Hooked ONLY on SystemProperties.getBoolean (never raw get() string)
         PROP_BOOL_OVERRIDES.put("persist.anim.support.app_transition_os6", true);
         PROP_BOOL_OVERRIDES.put("persist.anim.support.app_transition_os6_2", true);
         PROP_BOOL_OVERRIDES.put("persist.anim.support.async_start", true);
@@ -68,43 +57,32 @@ public final class FlagshipAnimOnlyHook {
         PROP_BOOL_OVERRIDES.put("persist.island.support.deform", true);
         PROP_BOOL_OVERRIDES.put("persist.island.support.shrink", true);
         PROP_BOOL_OVERRIDES.put("persist.use.badget.anim", true);
-        PROP_BOOL_OVERRIDES.put("persist.vivo.animation.custom", true);
         PROP_BOOL_OVERRIDES.put("persist.vivo.recents.platformAnim", true);
         PROP_BOOL_OVERRIDES.put("persist.vivo.multiwindow_split_switch_anim", true);
         PROP_BOOL_OVERRIDES.put("persist.vivo.multiwindow_splittofull_anim", true);
-        PROP_BOOL_OVERRIDES.put("persist.vivo.preanimation_opt", true);
         PROP_BOOL_OVERRIDES.put("persist.bar.anim.color", true);
         PROP_BOOL_OVERRIDES.put("persist.navcolor.animate", true);
         PROP_BOOL_OVERRIDES.put("persist.wm.debug.predictive_back_anim", true);
-        PROP_BOOL_OVERRIDES.put("persist.debug.one_shot_anim_settings", true);
-        PROP_BOOL_OVERRIDES.put("persist.sys.promotion_supported", true);
-        PROP_BOOL_OVERRIDES.put("persist.debug.promotion_supported", true);
-        PROP_BOOL_OVERRIDES.put("debug.animboost.shellstartingsurface", true);
-        PROP_BOOL_OVERRIDES.put("debug.animboost.shellstartingsurface.enable", true);
-        PROP_BOOL_OVERRIDES.put("ro.vivo.launcher_keyguard_aod.anim", true);
-        PROP_BOOL_OVERRIDES.put("ro.vivo.keyguard_full_aod.enable", true);
-
-        // Turn OFF low-ram / reduced-anim / unlock-disable flags
         PROP_BOOL_OVERRIDES.put("sys.recent.reduced_animation", false);
         PROP_BOOL_OVERRIDES.put("ro.vivo.unlock_anim.disable", false);
-        PROP_BOOL_OVERRIDES.put("ro.vivo.low_ram", false);
-        PROP_BOOL_OVERRIDES.put("ro.config.low_ram", false);
-        PROP_BOOL_OVERRIDES.put("debug.force_low_ram", false);
-        PROP_BOOL_OVERRIDES.put("persist.vivo.opsz.lowram", false);
         PROP_BOOL_OVERRIDES.put("debug.disable_pickup_anim", false);
-        PROP_BOOL_OVERRIDES.put("ro.vivo.promotion_disable_default_state", false);
-        PROP_BOOL_OVERRIDES.put("persist.debug.qs_close_all_effect", false);
     }
 
     public static void install(ClassLoader cl, final String pkg) {
         hookLauncherGates(cl, pkg);
-        hookSystemUIAndPluginGates(cl, pkg);
-        hookFrameworkAndServiceGates(cl, pkg);
+        hookSystemUIGates(cl, pkg);
         hookFtFeature(cl, pkg);
-        hookSystemProperties(cl, pkg);
+        hookSystemPropertiesSafe(cl);
         hookFtBuild(cl, pkg);
         hookSpringKit(cl);
-        hookLowRam(cl);
+    }
+
+    public static void installPluginOnly(ClassLoader cl, final String pkg) {
+        hookConst(cl, "com.vivo.systemuiplugin.systemui.qs.utils.QuickSettingsUtils", "isSupportSpring", true, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", "supportAtomIsland", true, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.strategy.MatrixStrategy", "isNeedPlayDeformSpringAnim", true, pkg);
+        hookConst(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.strategy.MatrixStrategy", "needPlayDeformSpringAnim", true, pkg);
+        hookConst(cl, "com.vivo.springkit.snap.FlingSnapHelper", "isEnableRebound", true, pkg);
     }
 
     private static void hookConst(ClassLoader cl, String className, String methodName, Object value, String pkg) {
@@ -145,9 +123,7 @@ public final class FlagshipAnimOnlyHook {
 
         Class<?> recentsAnim = XposedHelpers.findClassIfExists("com.android.quickstep.recents.utils.RecentsOpenAppAnimationUtils", cl);
         if (recentsAnim != null) {
-            try {
-                XposedHelpers.setStaticBooleanField(recentsAnim, "reducedAnimation", false);
-            } catch (Throwable ignored) {}
+            try { XposedHelpers.setStaticBooleanField(recentsAnim, "reducedAnimation", false); } catch (Throwable ignored) {}
             hookConst(cl, recentsAnim.getName(), "isReducedAnimation", false, pkg);
             hookConst(cl, recentsAnim.getName(), "needReducedAnimation", false, pkg);
         }
@@ -157,51 +133,19 @@ public final class FlagshipAnimOnlyHook {
         hookConst(cl, "com.vivo.card.engine.sdk.widget.anim.WidgetBasicAnim", "isSupportSpringAnim", true, pkg);
     }
 
-    private static void hookSystemUIAndPluginGates(ClassLoader cl, final String pkg) {
-        // SystemUI unlock, keyguard & multiwindow transition gates
+    private static void hookSystemUIGates(ClassLoader cl, final String pkg) {
         hookConst(cl, "com.android.systemui.keyguard.util.WindowLeashUtils", "isDisableUnlockAnim", false, pkg);
         hookConst(cl, "com.vivo.keyguard.model.KeyguardWatcher", "isLauncherNoUnlockAnim", false, pkg);
         hookConst(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isDisableUnlockAnim", false, pkg);
         hookConst(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isDisableUnlockAnimByBio", false, pkg);
         hookConst(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "isLauncherNoUnlockAnim", false, pkg);
         hookConst(cl, "com.vivo.keyguard.presenter.VivoKeyguardMediator", "checkForbidOneShot", false, pkg);
-        hookConst(cl, "com.vivo.fastrenderengine.utils.DeviceUtils", "isSupportSystemEffect", true, pkg);
-
-        // SystemUIPlugin QS spring, Control Center, Island, WaveEffect & OS5/6 AOD animations
-        hookConst(cl, "com.vivo.systemuiplugin.systemui.qs.utils.QuickSettingsUtils", "isSupportSpring", true, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", "supportAtomIsland", true, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", "isIslandTextVibrancyEffectDisableDevices", false, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.keyguard.util.PluginPropertiesFacade", "isWaveEffectSupported", true, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.TimeAnimatorRepo", "isSupportOs5AodAnimation", true, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.strategy.MatrixStrategy", "isNeedPlayDeformSpringAnim", true, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.keyguard.time.style.animator.strategy.MatrixStrategy", "needPlayDeformSpringAnim", true, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.keyguard.wallpaper.WallpaperTypeRepo", "isSupportOs5AodAnimation", true, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.keyguard.wallpaper.WallpaperTypeRepo", "isDefaultSupportOs5AodAnimation", true, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.keyguard.wallpaper.WallpaperTypeRepo", "getSupportOs5AodAnimation", true, pkg);
-        hookConst(cl, "com.vivo.systemuiplugin.keyguard.appwidget.KeyguardWidgetViewModel", "supportFullAodType", true, pkg);
-        hookConst(cl, "com.vivo.springkit.snap.FlingSnapHelper", "isEnableRebound", true, pkg);
-    }
-
-    private static void hookFrameworkAndServiceGates(ClassLoader cl, final String pkg) {
-        // Wallpaper enter animation, OneShot perf level, Unlock animator & Island
         hookConst(cl, "com.vivo.framework.pem.VivoStatsImpl", "getWallpaperEnterAnimatorEnable", true, pkg);
-        hookConst(cl, "android.view.VivoViewRootImplImpl", "supportFullAod", true, pkg);
-        hookConst(cl, "com.vivo.vdragdrop.util.SystemUtils", "islandDisable", false, pkg);
-        hookConst(cl, "com.vivoframework.originui.fastrenderengine.com.vivo.fastrenderengine.utils.DeviceUtils", "isSupportSystemEffect", true, pkg);
-        hookConst(cl, "com.vivo.services.rrm.OneShotAnimSettings", "isTargetPerfLevel", true, pkg);
-        hookConst(cl, "com.android.server.wm.VivoWmsImpl", "useUnlockAnimator", true, pkg);
-        hookConst(cl, "com.android.server.wm.SnapshotWindow", "useUnlockAnimator", true, pkg);
-        hookConst(cl, "com.android.server.display.VivoColorFadeImpl", "isColorFadeUnlockAnim", true, pkg);
-        hookConst(cl, "com.android.server.policy.VivoRatioControllerUtilsImpl", "getIsTierProduct", true, pkg);
-        hookConst(cl, "com.android.server.net.watchlist.vivonetevolve.common.MemInfo", "isLowRam4", false, pkg);
-        hookConst(cl, "com.android.server.net.watchlist.vivonetevolve.common.MemInfo", "isLowRam6", false, pkg);
-        hookConst(cl, "com.android.server.net.watchlist.vivonetevolve.common.MemInfo", "isLowRam4Or6", false, pkg);
     }
 
     private static void hookFtFeature(ClassLoader cl, final String pkg) {
         Class<?> ftFeature = XposedHelpers.findClassIfExists("android.util.FtFeature", cl);
         if (ftFeature == null) return;
-
         try {
             XposedBridge.hookAllMethods(ftFeature, "isFeatureSupport", new XC_MethodHook() {
                 @Override
@@ -210,101 +154,46 @@ public final class FlagshipAnimOnlyHook {
                     String feat = (String) param.args[0];
                     if (ENABLE_FEATURES.contains(feat)) {
                         param.setResult(true);
-                        if (sFeatLogs.getAndIncrement() < 15) {
+                        if (sFeatLogs.getAndIncrement() < 10) {
                             XposedBridge.log(HookEntry.TAG + ": FtFeature TRUE (" + feat + ") in " + pkg);
                         }
                     } else if (DISABLE_FEATURES.contains(feat)) {
                         param.setResult(false);
-                        if (sFeatLogs.getAndIncrement() < 15) {
-                            XposedBridge.log(HookEntry.TAG + ": FtFeature FALSE (" + feat + ") in " + pkg);
-                        }
                     }
                 }
             });
-        } catch (Throwable t) {
-            XposedBridge.log(HookEntry.TAG + ": FtFeature hook err: " + t);
-        }
+        } catch (Throwable ignored) {}
     }
 
-    private static void hookSystemProperties(ClassLoader cl, final String pkg) {
+    private static void hookSystemPropertiesSafe(ClassLoader cl) {
         Class<?> sysProps = XposedHelpers.findClassIfExists("android.os.SystemProperties", cl);
         if (sysProps == null) return;
-
         try {
             XposedBridge.hookAllMethods(sysProps, "getBoolean", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof String)) return;
-                    String key = (String) param.args[0];
-                    Boolean override = PROP_BOOL_OVERRIDES.get(key);
-                    if (override != null) {
-                        param.setResult(override);
-                        if (sPropLogs.getAndIncrement() < 20) {
-                            XposedBridge.log(HookEntry.TAG + ": PropBool " + key + "=" + override + " in " + pkg);
-                        }
-                    }
+                    Boolean override = PROP_BOOL_OVERRIDES.get((String) param.args[0]);
+                    if (override != null) param.setResult(override);
                 }
             });
-
-            XposedBridge.hookAllMethods(sysProps, "getInt", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof String)) return;
-                    String key = (String) param.args[0];
-                    if ("ro.system.vivo.tierlevel".equals(key)) {
-                        if (hasBlurCaller()) return;
-                        param.setResult(1);
-                        return;
-                    }
-                    Boolean override = PROP_BOOL_OVERRIDES.get(key);
-                    if (override != null) {
-                        param.setResult(override ? 1 : 0);
-                    }
-                }
-            });
-
-            XposedBridge.hookAllMethods(sysProps, "get", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof String)) return;
-                    String key = (String) param.args[0];
-                    if ("ro.system.vivo.tierlevel".equals(key)) {
-                        if (hasBlurCaller()) return;
-                        param.setResult("1");
-                        return;
-                    }
-                    Boolean override = PROP_BOOL_OVERRIDES.get(key);
-                    if (override != null) {
-                        param.setResult(override ? "true" : "false");
-                    }
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log(HookEntry.TAG + ": SystemProperties hook err: " + t);
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static void hookFtBuild(ClassLoader cl, final String pkg) {
         Class<?> ftBuild = XposedHelpers.findClassIfExists("android.os.FtBuild", cl);
         if (ftBuild == null) return;
-
         try {
             XposedBridge.hookAllMethods(ftBuild, "getTierLevel", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    if (hasBlurCaller()) {
-                        if (sTierBlockLogs.getAndIncrement() < 10) {
-                            XposedBridge.log(HookEntry.TAG + ": Kept Tier 3 for blur in " + pkg);
-                        }
-                        return;
-                    }
+                    if (hasBlurCaller()) return;
                     param.setResult(1);
-                    if (sTierGrantLogs.getAndIncrement() < 10) {
+                    if (sTierGrantLogs.getAndIncrement() < 8) {
                         XposedBridge.log(HookEntry.TAG + ": Granted Tier 1 in " + pkg);
                     }
                 }
             });
-
             XposedBridge.hookAllMethods(ftBuild, "isFlagshipMachine", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
@@ -312,17 +201,13 @@ public final class FlagshipAnimOnlyHook {
                     param.setResult(true);
                 }
             });
-        } catch (Throwable t) {
-            XposedBridge.log(HookEntry.TAG + ": FtBuild hook err: " + t);
-        }
+        } catch (Throwable ignored) {}
     }
 
     private static void hookSpringKit(ClassLoader cl) {
         Class<?> springCls = XposedHelpers.findClassIfExists("com.vivo.multilands.springkit.rebound.Spring", cl);
         if (springCls != null) {
-            try {
-                XposedBridge.hookAllMethods(springCls, "isEnableSmoothSpringBack", XC_MethodReplacement.returnConstant(true));
-            } catch (Throwable ignored) {}
+            try { XposedBridge.hookAllMethods(springCls, "isEnableSmoothSpringBack", XC_MethodReplacement.returnConstant(true)); } catch (Throwable ignored) {}
         }
         Class<?> scrollerCls = XposedHelpers.findClassIfExists("com.vivo.multilands.springkit.scorller.ReboundOverScroller", cl);
         if (scrollerCls != null) {
@@ -333,19 +218,9 @@ public final class FlagshipAnimOnlyHook {
         }
     }
 
-    private static void hookLowRam(ClassLoader cl) {
-        Class<?> amCls = XposedHelpers.findClassIfExists("android.app.ActivityManager", cl);
-        if (amCls != null) {
-            try {
-                XposedBridge.hookAllMethods(amCls, "isLowRamDevice", XC_MethodReplacement.returnConstant(false));
-                XposedBridge.hookAllMethods(amCls, "isLowRamDeviceStatic", XC_MethodReplacement.returnConstant(false));
-            } catch (Throwable ignored) {}
-        }
-    }
-
     private static boolean hasBlurCaller() {
         StackTraceElement[] trace = new Throwable().getStackTrace();
-        int limit = Math.min(trace.length, 14);
+        int limit = Math.min(trace.length, 12);
         for (int i = 2; i < limit; i++) {
             String frame = (trace[i].getClassName() + "." + trace[i].getMethodName()).toLowerCase();
             for (String deny : BLUR_CALLER_DENY) {
