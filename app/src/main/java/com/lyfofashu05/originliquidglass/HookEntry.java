@@ -28,9 +28,11 @@ public class HookEntry implements IXposedHookLoadPackage {
                 || "com.vivo.globalanimation".equals(pkg)) {
             XposedBridge.log(TAG + ": [v1.0.3-morph] Hooking " + pkg);
             FlagshipAnimOnlyHook.install(lpparam.classLoader, pkg);
+            LauncherWallpaperScaleHook.install(lpparam.classLoader, pkg);
         } else if ("com.android.systemui".equals(pkg)) {
             XposedBridge.log(TAG + ": [v1.0.3-morph] Hooking SystemUI");
             FlagshipAnimOnlyHook.install(lpparam.classLoader, pkg);
+            LauncherWallpaperScaleHook.install(lpparam.classLoader, pkg);
             watchSystemUIPluginClassLoader();
         } else if ("com.vivo.systemuiplugin".equals(pkg)) {
             FlagshipAnimOnlyHook.installPluginOnly(lpparam.classLoader, pkg);
@@ -53,7 +55,8 @@ public class HookEntry implements IXposedHookLoadPackage {
                             sHookedPluginLoaders.add(pluginCl);
                         }
                         XposedBridge.log(TAG + ": [v1.0.3-morph] Captured SystemUIPlugin ClassLoader");
-                        FlagshipAnimOnlyHook.installPluginOnly(pluginCl, "com.vivo.systemuiplugin(dyn)");
+                        FlagshipAnimOnlyHook.LauncherWallpaperScaleHook.install(pluginCl, "com.vivo.systemuiplugin(dyn)");
+                        installPluginOnly(pluginCl, "com.vivo.systemuiplugin(dyn)");
                         LockscreenGlassClockHook.install(pluginCl);
                     }
                 }
