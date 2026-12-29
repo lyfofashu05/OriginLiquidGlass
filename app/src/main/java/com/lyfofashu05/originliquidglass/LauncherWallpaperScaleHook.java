@@ -6,7 +6,10 @@ import android.app.WallpaperManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.view.Choreographer;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.animation.DecelerateInterpolator;
 
 import java.lang.ref.WeakReference;
@@ -36,9 +39,34 @@ public final class LauncherWallpaperScaleHook {
     private static final float TARGET_ZOOM_OUT = 0.85f;
     private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
     private static volatile WeakReference<View> sTokenViewRef = new WeakReference<>(null);
+    private static volatile WeakReference<View> sDrawerBgRef = new WeakReference<>(null);
+    private static volatile WeakReference<View> sDrawerContainerRef = new WeakReference<>(null);
     private static volatile WallpaperManager sWallpaperManager = null;
-    private static ValueAnimator sZoomAnimator = null;
-    private static float sCurrentZoom = 0.0f;
+
+    // Independent state machine so Drawer & Recents never fight each other
+    private static float sDrawerZoom = 0.0f;
+    private static float sRecentsZoom = 0.0f;
+    private static float sLastAppliedZoom = -1.0f;
+    private static boolean sDrawerTracking = false;
+    private static ValueAnimator sDrawerAnimator = null;
+    private static ValueAnimator sRecentsAnimator = null;
+
+    private static final Choreographer.FrameCallback sDrawerFrameCallback = new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (!sDrawerTracking) return;
+            View bg = sDrawerBgRef.get();
+            if (bg == null || bg.getVisibility() != View.VISIBLE) {
+                sDrawerTracking = false;
+                animateDrawerZoom(0.0f);
+                return;
+            }
+            float progress = computeDrawerProgress(bg);
+            sDrawerZoom = progress;
+            applyCombinedZoom();
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+    };
 
     private static final String[] SCALE_HELPER_CLASSES = {
             "com.android.quickstep.VivoLauncherOrWallpaperScaleHelper",
@@ -87,9 +115,99 @@ public final class LauncherWallpaperScaleHook {
     }
 
     private static void logOnce(String msg) {
-        if (sLogCount.getAndIncrement() < 150) {
+        if (sLogCount.getAndIncrement() < 80) {
             XposedBridge.log(HookEntry.TAG + ": [L-GOD] " + msg);
         }
+    }
+
+    private static float computeDrawerProgress(View bg) {
+        float alpha = Math.max(0.0f, Math.min(1.0f, bg.getAlpha()));
+        View container = sDrawerContainerRef.get();
+        if (container == null) {
+            ViewParent p = bg.getParent();
+            if (p instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) p;
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    View child = vg.getChildAt(i);
+                    if (child != null && child.getClass().getName().endsWith("DrawerContainerView")) {
+                        container = child;
+                        sDrawerContainerRef = new WeakReference<>(child);
+                        break;
+                    }
+                }
+            }
+        }
+        if (container != null && container.getHeight() > 0) {
+            float ty = Math.max(0.0f, container.getTranslationY());
+            float slideProgress = 1.0f - Math.min(1.0f, ty / (float) container.getHeight());
+            if (ty > 1.0f) {
+                return slideProgress;
+            }
+        }
+        return alpha;
+    }
+
+    private static void applyCombinedZoom() {
+        View v = sTokenViewRef.get();
+        if (v == null || sWallpaperManager == null) return;
+        IBinder token = v.getWindowToken();
+        if (token == null) return;
+        float combined = Math.max(sDrawerZoom, sRecentsZoom) * TARGET_ZOOM_OUT;
+        combined = Math.max(0.0f, Math.min(TARGET_ZOOM_OUT, combined));
+        if (Math.abs(combined - sLastAppliedZoom) < 0.002f) return;
+        sLastAppliedZoom = combined;
+        try {
+            XposedHelpers.callMethod(sWallpaperManager, "setWallpaperZoomOut", token, combined);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void animateDrawerZoom(final float target) {
+        sMainHandler.post(() -> {
+            if (sDrawerAnimator != null) sDrawerAnimator.cancel();
+            float start = sDrawerZoom;
+            if (Math.abs(target - start) < 0.005f) {
+                sDrawerZoom = target;
+                applyCombinedZoom();
+                return;
+            }
+            sDrawerAnimator = ValueAnimator.ofFloat(start, target);
+            sDrawerAnimator.setDuration(180L);
+            sDrawerAnimator.setInterpolator(new DecelerateInterpolator(1.5f));
+            sDrawerAnimator.addUpdateListener(anim -> {
+                sDrawerZoom = (Float) anim.getAnimatedValue();
+                applyCombinedZoom();
+            });
+            sDrawerAnimator.start();
+        });
+    }
+
+    private static void animateRecentsZoom(final float target) {
+        sMainHandler.post(() -> {
+            if (sRecentsAnimator != null) sRecentsAnimator.cancel();
+            float start = sRecentsZoom;
+            if (Math.abs(target - start) < 0.005f) {
+                sRecentsZoom = target;
+                applyCombinedZoom();
+                return;
+            }
+            sRecentsAnimator = ValueAnimator.ofFloat(start, target);
+            sRecentsAnimator.setDuration(target > start ? 180L : 200L);
+            sRecentsAnimator.setInterpolator(new DecelerateInterpolator(1.5f));
+            sRecentsAnimator.addUpdateListener(anim -> {
+                sRecentsZoom = (Float) anim.getAnimatedValue();
+                applyCombinedZoom();
+            });
+            sRecentsAnimator.start();
+        });
+    }
+
+    private static void setRecentsZoomRealtime(final float fraction) {
+        final float clamped = Math.max(0.0f, Math.min(1.0f, fraction));
+        sMainHandler.post(() -> {
+            if (sRecentsAnimator != null) sRecentsAnimator.cancel();
+            sRecentsZoom = clamped;
+            applyCombinedZoom();
+        });
     }
 
     private static void hookLauncherTokenCapture(String pkg) {
@@ -107,42 +225,15 @@ public final class LauncherWallpaperScaleHook {
                             sWallpaperManager = WallpaperManager.getInstance(act.getApplicationContext());
                         }
                     }
+                    // Safety reset if returning to home screen with drawer closed
+                    View bg = sDrawerBgRef.get();
+                    if (bg == null || bg.getVisibility() != View.VISIBLE) {
+                        sDrawerTracking = false;
+                        animateDrawerZoom(0.0f);
+                    }
                 }
             });
         } catch (Throwable ignored) {}
-    }
-
-    private static void animateWallpaperZoom(final float targetZoom, final String reason) {
-        sMainHandler.post(() -> {
-            View v = sTokenViewRef.get();
-            if (v == null || sWallpaperManager == null) {
-                logOnce("ZoomAnim skipped (" + reason + "): tokenView or WM null");
-                return;
-            }
-            final IBinder token = v.getWindowToken();
-            if (token == null) {
-                logOnce("ZoomAnim skipped (" + reason + "): windowToken null");
-                return;
-            }
-            if (Math.abs(targetZoom - sCurrentZoom) < 0.01f) return;
-
-            if (sZoomAnimator != null) {
-                sZoomAnimator.cancel();
-            }
-            final float start = sCurrentZoom;
-            sZoomAnimator = ValueAnimator.ofFloat(start, targetZoom);
-            sZoomAnimator.setDuration(targetZoom > start ? 260L : 240L);
-            sZoomAnimator.setInterpolator(new DecelerateInterpolator(1.6f));
-            sZoomAnimator.addUpdateListener(anim -> {
-                float val = (Float) anim.getAnimatedValue();
-                sCurrentZoom = val;
-                try {
-                    XposedHelpers.callMethod(sWallpaperManager, "setWallpaperZoomOut", token, val);
-                } catch (Throwable ignored) {}
-            });
-            sZoomAnimator.start();
-            logOnce("ZoomAnim " + reason + ": " + start + " -> " + targetZoom);
-        });
     }
 
     private static void hookDrawerVisibility(ClassLoader cl, String pkg) {
@@ -155,6 +246,7 @@ public final class LauncherWallpaperScaleHook {
                 protected void afterHookedMethod(MethodHookParam param) {
                     View v = (View) param.thisObject;
                     if (v != null) {
+                        sDrawerBgRef = new WeakReference<>(v);
                         sTokenViewRef = new WeakReference<>(v);
                         if (sWallpaperManager == null && v.getContext() != null) {
                             sWallpaperManager = WallpaperManager.getInstance(v.getContext().getApplicationContext());
@@ -162,30 +254,35 @@ public final class LauncherWallpaperScaleHook {
                     }
                     int vis = (Integer) param.args[0];
                     if (vis == View.VISIBLE) {
-                        animateWallpaperZoom(TARGET_ZOOM_OUT, "Drawer OPEN");
+                        if (sDrawerAnimator != null) sDrawerAnimator.cancel();
+                        if (!sDrawerTracking) {
+                            sDrawerTracking = true;
+                            Choreographer.getInstance().postFrameCallback(sDrawerFrameCallback);
+                        }
                     } else {
-                        animateWallpaperZoom(0.0f, "Drawer CLOSE");
+                        sDrawerTracking = false;
+                        animateDrawerZoom(0.0f);
                     }
                 }
             });
-            logOnce("Hooked DrawerBackgroundView.setVisibility");
+            logOnce("Hooked DrawerBackgroundView.setVisibility (realtime Choreographer)");
         } catch (Throwable ignored) {}
     }
 
     private static void hookRecentsTriggers(ClassLoader cl, String pkg) {
         hookAllByName(cl, pkg, "com.android.quickstep.OverviewCommandHelper", "onOverviewShown",
-                () -> animateWallpaperZoom(TARGET_ZOOM_OUT, "OverviewShown"));
+                () -> animateRecentsZoom(1.0f));
         hookAllByName(cl, pkg, "com.android.quickstep.recents.plugin.LauncherServer", "onEnterRecentsCompletelyCallback",
-                () -> animateWallpaperZoom(TARGET_ZOOM_OUT, "EnterRecentsComplete"));
+                () -> animateRecentsZoom(1.0f));
         hookAllByName(cl, pkg, "com.android.quickstep.gesture.otheractivity.VivoOtherActivityGestureProcessor", "onEnterRecentsAnimEnd",
-                () -> animateWallpaperZoom(TARGET_ZOOM_OUT, "EnterRecentsAnimEnd"));
+                () -> animateRecentsZoom(1.0f));
 
         hookAllByName(cl, pkg, "com.android.quickstep.gesture.otheractivity.VivoOtherActivityGestureProcessor", "finishRecentsAnimationToHome",
-                () -> animateWallpaperZoom(0.0f, "ExitRecentsToHome"));
+                () -> animateRecentsZoom(0.0f));
         hookAllByName(cl, pkg, "com.android.quickstep.gesture.otheractivity.VivoOtherActivityGestureProcessor", "finishRecentsAnimationToApp",
-                () -> animateWallpaperZoom(0.0f, "ExitRecentsToApp"));
+                () -> animateRecentsZoom(0.0f));
         hookAllByName(cl, pkg, "com.android.quickstep.gesture.otheractivity.VivoOtherActivityGestureProcessor", "finishRecentsAnimation",
-                () -> animateWallpaperZoom(0.0f, "FinishRecents"));
+                () -> animateRecentsZoom(0.0f));
     }
 
     private static void hookAllByName(ClassLoader cl, String pkg, String clsName, String methodName, Runnable action) {
@@ -270,7 +367,6 @@ public final class LauncherWallpaperScaleHook {
                                     clearDisableScaleFields(param.thisObject, qfm);
                                 }
                             });
-                            logOnce("Hooked QFM init -> " + clsName + "." + m.getName());
                         } catch (Throwable ignored) {}
                     }
                 }
@@ -300,7 +396,6 @@ public final class LauncherWallpaperScaleHook {
                 if (!isStatic && instance == null) continue;
                 f.setAccessible(true);
                 f.setBoolean(isStatic ? null : instance, false);
-                logOnce("Cleared " + cls.getSimpleName() + "." + f.getName() + " = false");
             } catch (Throwable ignored) {}
         }
     }
@@ -318,12 +413,12 @@ public final class LauncherWallpaperScaleHook {
                         float cur = f.getFloat(null);
                         if (cur > 1.0f && cur < 1.22f) {
                             f.setFloat(null, 1.22f);
-                            logOnce("Boosted " + cls.getSimpleName() + ".WALLPAPER_PREPARE_SCALE " + cur + " -> 1.22");
                         }
                     } catch (Throwable ignored) {}
                 }
             }
 
+            final boolean isGestureProcessor = clsName.endsWith("GestureProcessor");
             for (Method m : cls.getDeclaredMethods()) {
                 String name = m.getName();
                 if (name.startsWith("lambda$")) continue;
@@ -341,15 +436,18 @@ public final class LauncherWallpaperScaleHook {
                             for (int i = 0; i < param.args.length; i++) {
                                 if (!(param.args[i] instanceof Float)) continue;
                                 float v = (Float) param.args[i];
+                                if (isGestureProcessor && "applyWallpaperScale".equals(name) && v >= 1.0f) {
+                                    // Mirror realtime gesture scale into Recents zoom state
+                                    float frac = (v - 1.0f) / 0.15f;
+                                    setRecentsZoomRealtime(frac);
+                                }
                                 if (v > 1.001f && v < MAX_WALLPAPER_SCALE) {
                                     float boosted = Math.min(1.0f + (v - 1.0f) * SCALE_DELTA_MULTIPLIER, MAX_WALLPAPER_SCALE);
                                     param.args[i] = boosted;
-                                    logOnce(cls.getSimpleName() + "." + name + " " + v + " -> " + boosted);
                                 }
                             }
                         }
                     });
-                    logOnce("Hooked " + clsName + "." + name + " in " + pkg);
                 } catch (Throwable ignored) {}
             }
         }
