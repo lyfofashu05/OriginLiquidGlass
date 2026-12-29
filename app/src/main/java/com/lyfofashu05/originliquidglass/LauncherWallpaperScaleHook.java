@@ -1,5 +1,15 @@
 package com.lyfofashu05.originliquidglass;
 
+import android.animation.ValueAnimator;
+import android.app.Activity;
+import android.app.WallpaperManager;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.view.View;
+import android.view.animation.DecelerateInterpolator;
+
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -21,14 +31,14 @@ public final class LauncherWallpaperScaleHook {
     // App open/close proportional curve boost: 1.15 -> 1.27
     private static final float SCALE_DELTA_MULTIPLIER = 1.8f;
     private static final float MAX_WALLPAPER_SCALE = 1.30f;
-    // Drawer max zoom
-    private static final float DRAWER_MAX_SCALE = 1.18f;
 
-    private static volatile Object sScaleHelperInstance = null;
-    private static volatile Method sSetWallpaperScaleMethod = null;
-    private static volatile float sLastDrawerScale = 1.0f;
-    private static final ThreadLocal<Boolean> sInSelfScaleCall =
-            ThreadLocal.withInitial(() -> Boolean.FALSE);
+    // Native WallpaperManager zoom target for Drawer & Recents (0.0f = normal, 1.0f = max)
+    private static final float TARGET_ZOOM_OUT = 0.85f;
+    private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
+    private static volatile WeakReference<View> sTokenViewRef = new WeakReference<>(null);
+    private static volatile WallpaperManager sWallpaperManager = null;
+    private static ValueAnimator sZoomAnimator = null;
+    private static float sCurrentZoom = 0.0f;
 
     private static final String[] SCALE_HELPER_CLASSES = {
             "com.android.quickstep.VivoLauncherOrWallpaperScaleHelper",
@@ -65,7 +75,9 @@ public final class LauncherWallpaperScaleHook {
         hookGdcSupportGate(cl, pkg);
         hookQfmDisableScale(cl, pkg);
         hookScaleHelpers(cl, pkg);
-        hookDrawerBlurView(cl, pkg);
+        hookLauncherTokenCapture(pkg);
+        hookDrawerVisibility(cl, pkg);
+        hookRecentsTriggers(cl, pkg);
     }
 
     private static boolean once(String key) {
@@ -75,8 +87,123 @@ public final class LauncherWallpaperScaleHook {
     }
 
     private static void logOnce(String msg) {
-        if (sLogCount.getAndIncrement() < 120) {
+        if (sLogCount.getAndIncrement() < 150) {
             XposedBridge.log(HookEntry.TAG + ": [L-GOD] " + msg);
+        }
+    }
+
+    private static void hookLauncherTokenCapture(String pkg) {
+        if (!once(pkg + "#activity_onResume")) return;
+        try {
+            XposedHelpers.findAndHookMethod(Activity.class, "onResume", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Activity act = (Activity) param.thisObject;
+                    if (act == null || act.getWindow() == null) return;
+                    View decor = act.getWindow().getDecorView();
+                    if (decor != null) {
+                        sTokenViewRef = new WeakReference<>(decor);
+                        if (sWallpaperManager == null) {
+                            sWallpaperManager = WallpaperManager.getInstance(act.getApplicationContext());
+                        }
+                    }
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private static void animateWallpaperZoom(final float targetZoom, final String reason) {
+        sMainHandler.post(() -> {
+            View v = sTokenViewRef.get();
+            if (v == null || sWallpaperManager == null) {
+                logOnce("ZoomAnim skipped (" + reason + "): tokenView or WM null");
+                return;
+            }
+            final IBinder token = v.getWindowToken();
+            if (token == null) {
+                logOnce("ZoomAnim skipped (" + reason + "): windowToken null");
+                return;
+            }
+            if (Math.abs(targetZoom - sCurrentZoom) < 0.01f) return;
+
+            if (sZoomAnimator != null) {
+                sZoomAnimator.cancel();
+            }
+            final float start = sCurrentZoom;
+            sZoomAnimator = ValueAnimator.ofFloat(start, targetZoom);
+            sZoomAnimator.setDuration(targetZoom > start ? 260L : 240L);
+            sZoomAnimator.setInterpolator(new DecelerateInterpolator(1.6f));
+            sZoomAnimator.addUpdateListener(anim -> {
+                float val = (Float) anim.getAnimatedValue();
+                sCurrentZoom = val;
+                try {
+                    XposedHelpers.callMethod(sWallpaperManager, "setWallpaperZoomOut", token, val);
+                } catch (Throwable ignored) {}
+            });
+            sZoomAnimator.start();
+            logOnce("ZoomAnim " + reason + ": " + start + " -> " + targetZoom);
+        });
+    }
+
+    private static void hookDrawerVisibility(ClassLoader cl, String pkg) {
+        Class<?> cls = XposedHelpers.findClassIfExists("com.bbk.launcher2.ui.allapps.DrawerBackgroundView", cl);
+        if (cls == null) return;
+        if (!once(pkg + "#drawer_setVisibility")) return;
+        try {
+            XposedHelpers.findAndHookMethod(cls, "setVisibility", int.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    View v = (View) param.thisObject;
+                    if (v != null) {
+                        sTokenViewRef = new WeakReference<>(v);
+                        if (sWallpaperManager == null && v.getContext() != null) {
+                            sWallpaperManager = WallpaperManager.getInstance(v.getContext().getApplicationContext());
+                        }
+                    }
+                    int vis = (Integer) param.args[0];
+                    if (vis == View.VISIBLE) {
+                        animateWallpaperZoom(TARGET_ZOOM_OUT, "Drawer OPEN");
+                    } else {
+                        animateWallpaperZoom(0.0f, "Drawer CLOSE");
+                    }
+                }
+            });
+            logOnce("Hooked DrawerBackgroundView.setVisibility");
+        } catch (Throwable ignored) {}
+    }
+
+    private static void hookRecentsTriggers(ClassLoader cl, String pkg) {
+        hookAllByName(cl, pkg, "com.android.quickstep.OverviewCommandHelper", "onOverviewShown",
+                () -> animateWallpaperZoom(TARGET_ZOOM_OUT, "OverviewShown"));
+        hookAllByName(cl, pkg, "com.android.quickstep.recents.plugin.LauncherServer", "onEnterRecentsCompletelyCallback",
+                () -> animateWallpaperZoom(TARGET_ZOOM_OUT, "EnterRecentsComplete"));
+        hookAllByName(cl, pkg, "com.android.quickstep.gesture.otheractivity.VivoOtherActivityGestureProcessor", "onEnterRecentsAnimEnd",
+                () -> animateWallpaperZoom(TARGET_ZOOM_OUT, "EnterRecentsAnimEnd"));
+
+        hookAllByName(cl, pkg, "com.android.quickstep.gesture.otheractivity.VivoOtherActivityGestureProcessor", "finishRecentsAnimationToHome",
+                () -> animateWallpaperZoom(0.0f, "ExitRecentsToHome"));
+        hookAllByName(cl, pkg, "com.android.quickstep.gesture.otheractivity.VivoOtherActivityGestureProcessor", "finishRecentsAnimationToApp",
+                () -> animateWallpaperZoom(0.0f, "ExitRecentsToApp"));
+        hookAllByName(cl, pkg, "com.android.quickstep.gesture.otheractivity.VivoOtherActivityGestureProcessor", "finishRecentsAnimation",
+                () -> animateWallpaperZoom(0.0f, "FinishRecents"));
+    }
+
+    private static void hookAllByName(ClassLoader cl, String pkg, String clsName, String methodName, Runnable action) {
+        Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
+        if (cls == null) return;
+        for (Method m : cls.getDeclaredMethods()) {
+            if (!methodName.equals(m.getName())) continue;
+            String key = pkg + "#rec#" + clsName + "#" + m.toGenericString();
+            if (!once(key)) continue;
+            try {
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        action.run();
+                    }
+                });
+                logOnce("Hooked Recents -> " + cls.getSimpleName() + "." + methodName);
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -200,15 +327,6 @@ public final class LauncherWallpaperScaleHook {
             for (Method m : cls.getDeclaredMethods()) {
                 String name = m.getName();
                 if (name.startsWith("lambda$")) continue;
-
-                if (clsName.endsWith("VivoLauncherOrWallpaperScaleHelper")
-                        && "setWallpaperScale".equals(name)
-                        && m.getParameterTypes().length == 1
-                        && m.getParameterTypes()[0] == float.class) {
-                    m.setAccessible(true);
-                    sSetWallpaperScaleMethod = m;
-                }
-
                 if (!name.contains("WallpaperScale") && !name.contains("WallpaperZoom")
                         && !"performWallpaperToNormalScaleAnim".equals(name)) {
                     continue;
@@ -219,10 +337,6 @@ public final class LauncherWallpaperScaleHook {
                     XposedBridge.hookMethod(m, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (param.thisObject != null && clsName.endsWith("VivoLauncherOrWallpaperScaleHelper")) {
-                                sScaleHelperInstance = param.thisObject;
-                            }
-                            if (Boolean.TRUE.equals(sInSelfScaleCall.get())) return;
                             if (param.args == null) return;
                             for (int i = 0; i < param.args.length; i++) {
                                 if (!(param.args[i] instanceof Float)) continue;
@@ -238,71 +352,6 @@ public final class LauncherWallpaperScaleHook {
                     logOnce("Hooked " + clsName + "." + name + " in " + pkg);
                 } catch (Throwable ignored) {}
             }
-        }
-    }
-
-    private static void hookDrawerBlurView(ClassLoader cl, String pkg) {
-        Class<?> cls = XposedHelpers.findClassIfExists("com.bbk.launcher2.ui.allapps.DrawerBlurView", cl);
-        if (cls == null) return;
-
-        if (once(pkg + "#drawer_setClarity")) {
-            try {
-                XposedHelpers.findAndHookMethod(cls, "setClarity", float.class, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        float clarity = (Float) param.args[0];
-                        // Normalize clarity (0..1) -> scale (1.00 .. DRAWER_MAX_SCALE)
-                        float clamped = Math.max(0.0f, Math.min(1.0f, clarity));
-                        applyDrawerScale(cl, clamped, "setClarity(" + clarity + ")");
-                    }
-                });
-                logOnce("Hooked DrawerBlurView.setClarity");
-            } catch (Throwable ignored) {}
-        }
-
-        if (once(pkg + "#drawer_hide")) {
-            try {
-                XposedHelpers.findAndHookMethod(cls, "hide", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        applyDrawerScale(cl, 0.0f, "hide()");
-                    }
-                });
-                logOnce("Hooked DrawerBlurView.hide");
-            } catch (Throwable ignored) {}
-        }
-    }
-
-    private static void applyDrawerScale(ClassLoader cl, float fraction, String src) {
-        Object helper = resolveScaleHelper(cl);
-        Method setScale = sSetWallpaperScaleMethod;
-        if (helper == null || setScale == null) return;
-        float target = 1.0f + fraction * (DRAWER_MAX_SCALE - 1.0f);
-        if (Math.abs(target - sLastDrawerScale) < 0.002f) return;
-        sLastDrawerScale = target;
-        sInSelfScaleCall.set(Boolean.TRUE);
-        try {
-            setScale.invoke(helper, target);
-            logOnce("Drawer " + src + " -> scale " + target);
-        } catch (Throwable ignored) {
-        } finally {
-            sInSelfScaleCall.set(Boolean.FALSE);
-        }
-    }
-
-    private static Object resolveScaleHelper(ClassLoader cl) {
-        if (sScaleHelperInstance != null) return sScaleHelperInstance;
-        try {
-            Class<?> cls = XposedHelpers.findClassIfExists(
-                    "com.android.quickstep.VivoLauncherOrWallpaperScaleHelper", cl);
-            if (cls == null) return null;
-            Field f = cls.getDeclaredField("sVivoLauncherOrWallpaperScaleHelper");
-            f.setAccessible(true);
-            Object inst = f.get(null);
-            if (inst != null) sScaleHelperInstance = inst;
-            return inst;
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 
