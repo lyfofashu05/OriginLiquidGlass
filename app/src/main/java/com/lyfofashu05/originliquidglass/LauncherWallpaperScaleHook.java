@@ -3,9 +3,8 @@ package com.lyfofashu05.originliquidglass;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.Set;
-import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import de.robv.android.xposed.XC_MethodHook;
@@ -15,8 +14,7 @@ import de.robv.android.xposed.XposedHelpers;
 
 public final class LauncherWallpaperScaleHook {
     private static final AtomicInteger sLogCount = new AtomicInteger(0);
-    private static final Set<String> sHookedKeys =
-            Collections.newSetFromMap(new WeakHashMap<>());
+    private static final Set<String> sHookedKeys = new HashSet<>();
 
     // App open/close proportional curve boost: 1.15 -> 1.27
     private static final float SCALE_DELTA_MULTIPLIER = 1.8f;
@@ -58,10 +56,11 @@ public final class LauncherWallpaperScaleHook {
     public static void install(ClassLoader cl, String pkg) {
         if (cl == null) return;
         hookTrueGates(cl, pkg);
-        hookGdcSupportGate(cl, pkg);
+        hookDynamicBlurMasterSwitch(cl, pkg);
         hookEnvironmentBlurGate(cl, pkg);
         hookQfmFlagshipGates(cl, pkg);
         hookScaleHelpers(cl, pkg);
+        hookBlurViewDiagnostics(cl, pkg);
     }
 
     private static boolean once(String key) {
@@ -71,8 +70,135 @@ public final class LauncherWallpaperScaleHook {
     }
 
     private static void logOnce(String msg) {
-        if (sLogCount.getAndIncrement() < 120) {
+        if (sLogCount.getAndIncrement() < 160) {
             XposedBridge.log(HookEntry.TAG + ": [L-GOD] " + msg);
+        }
+    }
+
+    private static void forceConstantsDynamicBlur(ClassLoader cl) {
+        Class<?> constants = XposedHelpers.findClassIfExists(
+                "com.bbk.launcher2.launcherCommon.config.Constants", cl);
+        if (constants != null) {
+            try {
+                XposedHelpers.setStaticBooleanField(constants, "gdb", true);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void hookDynamicBlurMasterSwitch(final ClassLoader cl, final String pkg) {
+        // 1. Force Constants.gdb (SUPPORT_DYNAMIC_BLUR) = true immediately if class exists
+        Class<?> constants = XposedHelpers.findClassIfExists(
+                "com.bbk.launcher2.launcherCommon.config.Constants", cl);
+        if (constants != null && once(pkg + "#const_gdb")) {
+            try {
+                XposedHelpers.setStaticBooleanField(constants, "gdb", true);
+                logOnce("Forced Constants.gdb (SUPPORT_DYNAMIC_BLUR) -> true");
+            } catch (Throwable t) {
+                logOnce("Constants.gdb write failed: " + t.getMessage());
+            }
+        }
+
+        // 2. Force LauncherEnvironmentManagerMain Ma/nb/ma/mb -> true (used by n1.gdc.B0)
+        Class<?> lemMain = XposedHelpers.findClassIfExists(
+                "com.bbk.launcher2.environment.LauncherEnvironmentManagerMain", cl);
+        if (lemMain != null) {
+            for (Method m : lemMain.getDeclaredMethods()) {
+                String n = m.getName();
+                if (!"Ma".equals(n) && !"nb".equals(n) && !"ma".equals(n) && !"mb".equals(n)) continue;
+                if (m.getParameterTypes().length != 0) continue;
+                if (m.getReturnType() != boolean.class && m.getReturnType() != Boolean.class) continue;
+                if (!once(pkg + "#lemMain#" + n)) continue;
+                try {
+                    XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(Boolean.TRUE));
+                    logOnce("LEM Gate TRUE -> LauncherEnvironmentManagerMain." + n + "()");
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        // 3. Force n1.gdc gates (m0, s0, h, i, gdu, gdy, n0) -> true & lock B0() output
+        Class<?> gdc = XposedHelpers.findClassIfExists("n1.gdc", cl);
+        if (gdc != null) {
+            for (Method m : gdc.getDeclaredMethods()) {
+                String n = m.getName();
+                Class<?> rt = m.getReturnType();
+                int pc = m.getParameterTypes().length;
+
+                boolean isBoolGate = (rt == boolean.class || rt == Boolean.class) && (
+                        (pc == 1 && ("m0".equals(n) || "s0".equals(n)))
+                        || (pc == 0 && ("h".equals(n) || "i".equals(n)
+                                || "gdu".equals(n) || "gdy".equals(n) || "n0".equals(n)))
+                );
+                if (isBoolGate && once(pkg + "#gdc#" + n + "#" + pc)) {
+                    try {
+                        XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(Boolean.TRUE));
+                        logOnce("Gate TRUE -> n1.gdc." + n + "() in " + pkg);
+                    } catch (Throwable ignored) {}
+                } else if ("B0".equals(n) && pc == 0 && once(pkg + "#gdc#B0")) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                Object self = param.thisObject;
+                                if (self != null) {
+                                    try { XposedHelpers.setBooleanField(self, "r", true); } catch (Throwable ignored) {}
+                                    try { XposedHelpers.setBooleanField(self, "q", true); } catch (Throwable ignored) {}
+                                }
+                                forceConstantsDynamicBlur(cl);
+                                Object c2e = "err";
+                                try {
+                                    Class<?> c2 = XposedHelpers.findClassIfExists("c2.gdb", cl);
+                                    if (c2 != null) {
+                                        Object inst = XposedHelpers.callStaticMethod(c2, "gdt");
+                                        if (inst != null) {
+                                            XposedHelpers.callMethod(inst, "o", Boolean.TRUE);
+                                            c2e = XposedHelpers.callMethod(inst, "e");
+                                        }
+                                    }
+                                } catch (Throwable t) {
+                                    c2e = "err:" + t.getMessage();
+                                }
+                                logOnce("B0() locked q=true, r=true, Constants.gdb=true, c2.gdb.e()=" + c2e);
+                            }
+                        });
+                        logOnce("Hooked n1.gdc.B0() afterHook");
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+    }
+
+    private static void hookBlurViewDiagnostics(ClassLoader cl, String pkg) {
+        Class<?> tbv = XposedHelpers.findClassIfExists("com.android.quickstep.views.TransitionBlurView", cl);
+        if (tbv != null) {
+            for (Method m : tbv.getDeclaredMethods()) {
+                String n = m.getName();
+                if (!"init".equals(n) && !"prepareBlurView".equals(n) && !"changeBlurViewIfNeeded".equals(n)) continue;
+                if (!once(pkg + "#tbv#" + m.toGenericString())) continue;
+                try {
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            Object bv = null;
+                            try { bv = XposedHelpers.getObjectField(param.thisObject, "mBlurView"); } catch (Throwable ignored) {}
+                            logOnce("TBV." + n + " -> mBlurView=" + (bv == null ? "null" : bv.getClass().getName()));
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        Class<?> dbv = XposedHelpers.findClassIfExists("com.bbk.launcher2.ui.allapps.DrawerBlurView", cl);
+        if (dbv != null && once(pkg + "#dbv#show")) {
+            try {
+                XposedHelpers.findAndHookMethod(dbv, "show", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        Object newApi = "?";
+                        try { newApi = XposedHelpers.getBooleanField(param.thisObject, "gdb"); } catch (Throwable ignored) {}
+                        logOnce("DrawerBlurView.show() mSupportNewBlurApi=" + newApi);
+                    }
+                });
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -94,23 +220,17 @@ public final class LauncherWallpaperScaleHook {
         }
     }
 
-    private static void hookGdcSupportGate(ClassLoader cl, String pkg) {
-        Class<?> gdc = XposedHelpers.findClassIfExists("n1.gdc", cl);
-        if (gdc == null) return;
-        for (Method m : gdc.getDeclaredMethods()) {
-            if (!"h".equals(m.getName())) continue;
-            if (m.getParameterTypes().length != 0) continue;
-            if (m.getReturnType() != boolean.class && m.getReturnType() != Boolean.class) continue;
-            String key = pkg + "#gdc#h";
-            if (!once(key)) continue;
+    private static void hookEnvironmentBlurGate(ClassLoader cl, String pkg) {
+        Class<?> envMgr = XposedHelpers.findClassIfExists(
+                "com.bbk.launcher2.environment.LauncherEnvironmentManager", cl);
+        if (envMgr != null && once(pkg + "#env_direct_n3")) {
             try {
-                XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(Boolean.TRUE));
-                logOnce("Gate TRUE -> n1.gdc.h() in " + pkg);
+                XposedHelpers.findAndHookMethod(envMgr, "n3",
+                        XC_MethodReplacement.returnConstant(Boolean.TRUE));
+                logOnce("Env Gate TRUE -> LauncherEnvironmentManager.n3()");
             } catch (Throwable ignored) {}
         }
-    }
 
-    private static void hookEnvironmentBlurGate(ClassLoader cl, String pkg) {
         Class<?> envHolder = XposedHelpers.findClassIfExists("b2.gdb", cl);
         if (envHolder == null) return;
         for (Method m : envHolder.getDeclaredMethods()) {
@@ -134,7 +254,6 @@ public final class LauncherWallpaperScaleHook {
                         } catch (Throwable ignored) {}
                     }
                 });
-                logOnce("Hooked b2.gdb.gdb() for IEnvironment.n3()");
             } catch (Throwable ignored) {}
         }
     }
