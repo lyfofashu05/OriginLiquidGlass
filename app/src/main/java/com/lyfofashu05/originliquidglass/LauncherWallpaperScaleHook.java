@@ -21,8 +21,6 @@ public final class LauncherWallpaperScaleHook {
     // Proportional curve boost: 1.15 -> 1.27, smoothly decays to 1.00
     private static final float SCALE_DELTA_MULTIPLIER = 1.8f;
     private static final float MAX_WALLPAPER_SCALE = 1.30f;
-    // Drawer open max scale (progress 1.0 = closed -> 1.00f, progress 0.0 = open -> 1.18f)
-    private static final float DRAWER_MAX_SCALE = 1.18f;
 
     private static volatile Object sScaleHelperInstance = null;
     private static volatile Method sSetWallpaperScaleMethod = null;
@@ -31,6 +29,8 @@ public final class LauncherWallpaperScaleHook {
             "com.android.quickstep.VivoLauncherOrWallpaperScaleHelper",
             "com.android.quickstep.gesture.otheractivity.VivoGestureAnimationController",
             "com.android.quickstep.gesture.launcher.LauncherGestureProcessor",
+            "com.android.quickstep.gesture.otheractivity.VivoOtherActivityGestureProcessor",
+            "com.android.quickstep.gesture.otheractivity.VivoRemoteAnimationGestureProcessor",
             "com.vivo.systemuiplugin.keyguard.legacy.keyguard.wallpaper.MultiWallpaperMigrator"
     };
 
@@ -50,16 +50,8 @@ public final class LauncherWallpaperScaleHook {
     };
 
     private static final String[] QFM_CANDIDATES = {
-            "com.android.quickstep.QuickstepFeatureManager",
-            "com.android.quickstep.util.QuickstepFeatureManager",
-            "com.android.launcher3.QuickstepFeatureManager",
-            "com.bbk.launcher2.QuickstepFeatureManager"
-    };
-
-    private static final String[] DRAWER_CONTROLLER_CANDIDATES = {
-            "com.android.launcher3.allapps.AllAppsTransitionController",
-            "com.bbk.launcher2.allapps.AllAppsTransitionController",
-            "com.bbk.launcher2.drawer.DrawerTransitionController"
+            "com.android.quickstep.perf.QuickstepFeatureManager",
+            "com.android.quickstep.QuickstepFeatureManager"
     };
 
     public static void install(ClassLoader cl, String pkg) {
@@ -68,7 +60,6 @@ public final class LauncherWallpaperScaleHook {
         hookGdcSupportGate(cl, pkg);
         hookQfmDisableScale(cl, pkg);
         hookScaleHelpers(cl, pkg);
-        hookDrawerProgress(cl, pkg);
     }
 
     private static boolean once(String key) {
@@ -78,7 +69,7 @@ public final class LauncherWallpaperScaleHook {
     }
 
     private static void logOnce(String msg) {
-        if (sLogCount.getAndIncrement() < 80) {
+        if (sLogCount.getAndIncrement() < 90) {
             XposedBridge.log(HookEntry.TAG + ": [L-GOD] " + msg);
         }
     }
@@ -121,26 +112,43 @@ public final class LauncherWallpaperScaleHook {
         for (String clsName : QFM_CANDIDATES) {
             Class<?> qfm = XposedHelpers.findClassIfExists(clsName, cl);
             if (qfm == null) continue;
+
             for (Method m : qfm.getDeclaredMethods()) {
                 String n = m.getName().toLowerCase();
-                if (!n.contains("disablescale") && !n.contains("wallpaperscale")) continue;
                 Class<?> rt = m.getReturnType();
-                if (rt != boolean.class && rt != Boolean.class) continue;
-                String key = pkg + "#qfm#" + clsName + "#" + m.toGenericString();
-                if (!once(key)) continue;
-                boolean val = !n.contains("disable");
-                try {
-                    XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(val));
-                    logOnce("QFM " + clsName + "." + m.getName() + " -> " + val);
-                } catch (Throwable ignored) {}
+
+                if ((rt == boolean.class || rt == Boolean.class)
+                        && (n.contains("disablescale") || n.contains("wallpaperscale"))) {
+                    String key = pkg + "#qfm_bool#" + clsName + "#" + m.toGenericString();
+                    if (once(key)) {
+                        boolean val = !n.contains("disable");
+                        try {
+                            XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(val));
+                            logOnce("QFM " + clsName + "." + m.getName() + " -> " + val);
+                        } catch (Throwable ignored) {}
+                    }
+                } else if (n.startsWith("init")) {
+                    String key = pkg + "#qfm_init#" + clsName + "#" + m.toGenericString();
+                    if (once(key)) {
+                        try {
+                            XposedBridge.hookMethod(m, new XC_MethodHook() {
+                                @Override
+                                protected void afterHookedMethod(MethodHookParam param) {
+                                    clearDisableScaleFields(param.thisObject, qfm);
+                                }
+                            });
+                            logOnce("Hooked QFM init -> " + clsName + "." + m.getName());
+                        } catch (Throwable ignored) {}
+                    }
+                }
             }
-            String ctorKey = pkg + "#qfm_ctor#" + clsName;
-            if (once(ctorKey)) {
+
+            if (once(pkg + "#qfm_ctor#" + clsName)) {
                 try {
                     XposedBridge.hookAllConstructors(qfm, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            clearDisableScaleFields(param.thisObject);
+                            clearDisableScaleFields(param.thisObject, qfm);
                         }
                     });
                 } catch (Throwable ignored) {}
@@ -149,18 +157,16 @@ public final class LauncherWallpaperScaleHook {
         }
     }
 
-    private static void clearDisableScaleFields(Object instance) {
-        if (instance != null) clearDisableScaleFields(instance, instance.getClass());
-    }
-
     private static void clearDisableScaleFields(Object instance, Class<?> cls) {
         for (Field f : cls.getDeclaredFields()) {
             if (f.getType() != boolean.class && f.getType() != Boolean.class) continue;
             String n = f.getName().toLowerCase();
             if (!n.contains("disablescale")) continue;
             try {
+                boolean isStatic = Modifier.isStatic(f.getModifiers());
+                if (!isStatic && instance == null) continue;
                 f.setAccessible(true);
-                f.setBoolean(instance, false);
+                f.setBoolean(isStatic ? null : instance, false);
                 logOnce("Cleared " + cls.getSimpleName() + "." + f.getName() + " = false");
             } catch (Throwable ignored) {}
         }
@@ -171,7 +177,6 @@ public final class LauncherWallpaperScaleHook {
             Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
             if (cls == null) continue;
 
-            // Boost static WALLPAPER_PREPARE_SCALE if present (Recents prepare scale)
             for (Field f : cls.getDeclaredFields()) {
                 if (Modifier.isStatic(f.getModifiers()) && f.getType() == float.class
                         && "WALLPAPER_PREPARE_SCALE".equals(f.getName())) {
@@ -190,7 +195,6 @@ public final class LauncherWallpaperScaleHook {
                 String name = m.getName();
                 if (name.startsWith("lambda$")) continue;
 
-                // Capture VivoLauncherOrWallpaperScaleHelper.setWallpaperScale(float) for drawer driving
                 if (clsName.endsWith("VivoLauncherOrWallpaperScaleHelper")
                         && "setWallpaperScale".equals(name)
                         && m.getParameterTypes().length == 1
@@ -227,55 +231,6 @@ public final class LauncherWallpaperScaleHook {
                     logOnce("Hooked " + clsName + "." + name + " in " + pkg);
                 } catch (Throwable ignored) {}
             }
-        }
-    }
-
-    private static void hookDrawerProgress(ClassLoader cl, String pkg) {
-        for (String clsName : DRAWER_CONTROLLER_CANDIDATES) {
-            Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
-            if (cls == null) continue;
-            for (Method m : cls.getDeclaredMethods()) {
-                if (!"setProgress".equals(m.getName())) continue;
-                Class<?>[] p = m.getParameterTypes();
-                if (p.length != 1 || p[0] != float.class) continue;
-                String key = pkg + "#drawer#" + clsName + "#setProgress";
-                if (!once(key)) continue;
-                try {
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            Object helper = resolveScaleHelper(cl);
-                            Method setScale = sSetWallpaperScaleMethod;
-                            if (helper == null || setScale == null) return;
-                            float progress = (Float) param.args[0];
-                            // In Launcher3 AllApps: 1.0 = closed (home), 0.0 = fully open
-                            float clamped = Math.max(0.0f, Math.min(1.0f, progress));
-                            float openFraction = 1.0f - clamped;
-                            float targetScale = 1.0f + openFraction * (DRAWER_MAX_SCALE - 1.0f);
-                            try {
-                                setScale.invoke(helper, targetScale);
-                            } catch (Throwable ignored) {}
-                        }
-                    });
-                    logOnce("Hooked Drawer progress -> " + clsName + ".setProgress in " + pkg);
-                } catch (Throwable ignored) {}
-            }
-        }
-    }
-
-    private static Object resolveScaleHelper(ClassLoader cl) {
-        if (sScaleHelperInstance != null) return sScaleHelperInstance;
-        try {
-            Class<?> cls = XposedHelpers.findClassIfExists(
-                    "com.android.quickstep.VivoLauncherOrWallpaperScaleHelper", cl);
-            if (cls == null) return null;
-            Field f = cls.getDeclaredField("sVivoLauncherOrWallpaperScaleHelper");
-            f.setAccessible(true);
-            Object inst = f.get(null);
-            if (inst != null) sScaleHelperInstance = inst;
-            return inst;
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 
