@@ -35,7 +35,8 @@ public final class LauncherWallpaperScaleHook {
             "android.util.FtDeviceInfo",
             "com.vivo.framework.FtDeviceInfo",
             "com.android.quickstep.VivoLauncherHelper$4",
-            "com.bbk.launcher2.ui.allapps.controller.CardStoreHostStateMain"
+            "com.bbk.launcher2.ui.allapps.controller.CardStoreHostStateMain",
+            "com.android.quickstep.gesture.launcher.LauncherGestureProcessor"
     };
 
     private static final String[] TRUE_GATE_METHODS = {
@@ -45,7 +46,8 @@ public final class LauncherWallpaperScaleHook {
             "isEnableMultiWallpaperSet",
             "supportWallpaperScale",
             "supportLauncherScale",
-            "isSupportBlurWorkSpaceDrawer"
+            "isSupportBlurWorkSpaceDrawer",
+            "enterExitRealTimeBlurEnable"
     };
 
     private static final String[] QFM_CANDIDATES = {
