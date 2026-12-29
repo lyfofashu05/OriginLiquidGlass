@@ -18,12 +18,15 @@ public final class LauncherWallpaperScaleHook {
     private static final Set<String> sHookedKeys =
             Collections.newSetFromMap(new WeakHashMap<>());
 
-    // Proportional curve boost: 1.15 -> 1.27, smoothly decays to 1.00
+    // App open/close proportional curve boost: 1.15 -> 1.27
     private static final float SCALE_DELTA_MULTIPLIER = 1.8f;
     private static final float MAX_WALLPAPER_SCALE = 1.30f;
+    // Drawer & Recents max zoom
+    private static final float OVERLAY_MAX_SCALE = 1.18f;
 
     private static volatile Object sScaleHelperInstance = null;
     private static volatile Method sSetWallpaperScaleMethod = null;
+    private static volatile float sLastOverlayScale = 1.0f;
 
     private static final String[] SCALE_HELPER_CLASSES = {
             "com.android.quickstep.VivoLauncherOrWallpaperScaleHelper",
@@ -54,12 +57,24 @@ public final class LauncherWallpaperScaleHook {
             "com.android.quickstep.QuickstepFeatureManager"
     };
 
+    private static final String[] DRAWER_VIEW_CANDIDATES = {
+            "com.bbk.launcher2.ui.allapps.DrawerBackgroundView",
+            "com.bbk.launcher2.ui.allapps.DrawerBlurView"
+    };
+
+    private static final String[] RECENTS_VIEW_CANDIDATES = {
+            "com.android.quickstep.views.RecentsView",
+            "com.android.quickstep.views.VivoRecentsView"
+    };
+
     public static void install(ClassLoader cl, String pkg) {
         if (cl == null) return;
         hookTrueGates(cl, pkg);
         hookGdcSupportGate(cl, pkg);
         hookQfmDisableScale(cl, pkg);
         hookScaleHelpers(cl, pkg);
+        hookDrawerViews(cl, pkg);
+        hookRecentsViews(cl, pkg);
     }
 
     private static boolean once(String key) {
@@ -69,7 +84,7 @@ public final class LauncherWallpaperScaleHook {
     }
 
     private static void logOnce(String msg) {
-        if (sLogCount.getAndIncrement() < 90) {
+        if (sLogCount.getAndIncrement() < 120) {
             XposedBridge.log(HookEntry.TAG + ": [L-GOD] " + msg);
         }
     }
@@ -231,6 +246,77 @@ public final class LauncherWallpaperScaleHook {
                     logOnce("Hooked " + clsName + "." + name + " in " + pkg);
                 } catch (Throwable ignored) {}
             }
+        }
+    }
+
+    private static void hookDrawerViews(ClassLoader cl, String pkg) {
+        for (String clsName : DRAWER_VIEW_CANDIDATES) {
+            Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
+            if (cls == null) continue;
+            String key = pkg + "#drawer_alpha#" + clsName;
+            if (!once(key)) continue;
+            try {
+                XposedHelpers.findAndHookMethod(cls, "setAlpha", float.class, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        float alpha = (Float) param.args[0];
+                        applyOverlayScale(cl, "Drawer", alpha);
+                    }
+                });
+                logOnce("Hooked Drawer -> " + clsName + ".setAlpha");
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void hookRecentsViews(ClassLoader cl, String pkg) {
+        for (String clsName : RECENTS_VIEW_CANDIDATES) {
+            Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
+            if (cls == null) continue;
+            for (String mName : new String[]{"setContentAlpha", "setFullscreenProgress"}) {
+                String key = pkg + "#recents#" + clsName + "#" + mName;
+                if (!once(key)) continue;
+                try {
+                    XposedHelpers.findAndHookMethod(cls, mName, float.class, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            float v = (Float) param.args[0];
+                            float fraction = "setFullscreenProgress".equals(mName) ? (1.0f - v) : v;
+                            applyOverlayScale(cl, "Recents(" + mName + ")", fraction);
+                        }
+                    });
+                    logOnce("Hooked Recents -> " + clsName + "." + mName);
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void applyOverlayScale(ClassLoader cl, String src, float fraction) {
+        Object helper = resolveScaleHelper(cl);
+        Method setScale = sSetWallpaperScaleMethod;
+        if (helper == null || setScale == null) return;
+        float clamped = Math.max(0.0f, Math.min(1.0f, fraction));
+        float target = 1.0f + clamped * (OVERLAY_MAX_SCALE - 1.0f);
+        if (Math.abs(target - sLastOverlayScale) < 0.002f) return;
+        sLastOverlayScale = target;
+        try {
+            setScale.invoke(helper, target);
+            logOnce(src + " -> scale " + target);
+        } catch (Throwable ignored) {}
+    }
+
+    private static Object resolveScaleHelper(ClassLoader cl) {
+        if (sScaleHelperInstance != null) return sScaleHelperInstance;
+        try {
+            Class<?> cls = XposedHelpers.findClassIfExists(
+                    "com.android.quickstep.VivoLauncherOrWallpaperScaleHelper", cl);
+            if (cls == null) return null;
+            Field f = cls.getDeclaredField("sVivoLauncherOrWallpaperScaleHelper");
+            f.setAccessible(true);
+            Object inst = f.get(null);
+            if (inst != null) sScaleHelperInstance = inst;
+            return inst;
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
