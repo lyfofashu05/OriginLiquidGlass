@@ -21,12 +21,14 @@ public final class LauncherWallpaperScaleHook {
     // App open/close proportional curve boost: 1.15 -> 1.27
     private static final float SCALE_DELTA_MULTIPLIER = 1.8f;
     private static final float MAX_WALLPAPER_SCALE = 1.30f;
-    // Drawer & Recents max zoom
-    private static final float OVERLAY_MAX_SCALE = 1.18f;
+    // Drawer max zoom
+    private static final float DRAWER_MAX_SCALE = 1.18f;
 
     private static volatile Object sScaleHelperInstance = null;
     private static volatile Method sSetWallpaperScaleMethod = null;
-    private static volatile float sLastOverlayScale = 1.0f;
+    private static volatile float sLastDrawerScale = 1.0f;
+    private static final ThreadLocal<Boolean> sInSelfScaleCall =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     private static final String[] SCALE_HELPER_CLASSES = {
             "com.android.quickstep.VivoLauncherOrWallpaperScaleHelper",
@@ -57,24 +59,13 @@ public final class LauncherWallpaperScaleHook {
             "com.android.quickstep.QuickstepFeatureManager"
     };
 
-    private static final String[] DRAWER_VIEW_CANDIDATES = {
-            "com.bbk.launcher2.ui.allapps.DrawerBackgroundView",
-            "com.bbk.launcher2.ui.allapps.DrawerBlurView"
-    };
-
-    private static final String[] RECENTS_VIEW_CANDIDATES = {
-            "com.android.quickstep.views.RecentsView",
-            "com.android.quickstep.views.VivoRecentsView"
-    };
-
     public static void install(ClassLoader cl, String pkg) {
         if (cl == null) return;
         hookTrueGates(cl, pkg);
         hookGdcSupportGate(cl, pkg);
         hookQfmDisableScale(cl, pkg);
         hookScaleHelpers(cl, pkg);
-        hookDrawerViews(cl, pkg);
-        hookRecentsViews(cl, pkg);
+        hookDrawerBlurView(cl, pkg);
     }
 
     private static boolean once(String key) {
@@ -231,6 +222,7 @@ public final class LauncherWallpaperScaleHook {
                             if (param.thisObject != null && clsName.endsWith("VivoLauncherOrWallpaperScaleHelper")) {
                                 sScaleHelperInstance = param.thisObject;
                             }
+                            if (Boolean.TRUE.equals(sInSelfScaleCall.get())) return;
                             if (param.args == null) return;
                             for (int i = 0; i < param.args.length; i++) {
                                 if (!(param.args[i] instanceof Float)) continue;
@@ -249,59 +241,53 @@ public final class LauncherWallpaperScaleHook {
         }
     }
 
-    private static void hookDrawerViews(ClassLoader cl, String pkg) {
-        for (String clsName : DRAWER_VIEW_CANDIDATES) {
-            Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
-            if (cls == null) continue;
-            String key = pkg + "#drawer_alpha#" + clsName;
-            if (!once(key)) continue;
+    private static void hookDrawerBlurView(ClassLoader cl, String pkg) {
+        Class<?> cls = XposedHelpers.findClassIfExists("com.bbk.launcher2.ui.allapps.DrawerBlurView", cl);
+        if (cls == null) return;
+
+        if (once(pkg + "#drawer_setClarity")) {
             try {
-                XposedHelpers.findAndHookMethod(cls, "setAlpha", float.class, new XC_MethodHook() {
+                XposedHelpers.findAndHookMethod(cls, "setClarity", float.class, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        float alpha = (Float) param.args[0];
-                        applyOverlayScale(cl, "Drawer", alpha);
+                        float clarity = (Float) param.args[0];
+                        // Normalize clarity (0..1) -> scale (1.00 .. DRAWER_MAX_SCALE)
+                        float clamped = Math.max(0.0f, Math.min(1.0f, clarity));
+                        applyDrawerScale(cl, clamped, "setClarity(" + clarity + ")");
                     }
                 });
-                logOnce("Hooked Drawer -> " + clsName + ".setAlpha");
+                logOnce("Hooked DrawerBlurView.setClarity");
+            } catch (Throwable ignored) {}
+        }
+
+        if (once(pkg + "#drawer_hide")) {
+            try {
+                XposedHelpers.findAndHookMethod(cls, "hide", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        applyDrawerScale(cl, 0.0f, "hide()");
+                    }
+                });
+                logOnce("Hooked DrawerBlurView.hide");
             } catch (Throwable ignored) {}
         }
     }
 
-    private static void hookRecentsViews(ClassLoader cl, String pkg) {
-        for (String clsName : RECENTS_VIEW_CANDIDATES) {
-            Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
-            if (cls == null) continue;
-            for (String mName : new String[]{"setContentAlpha", "setFullscreenProgress"}) {
-                String key = pkg + "#recents#" + clsName + "#" + mName;
-                if (!once(key)) continue;
-                try {
-                    XposedHelpers.findAndHookMethod(cls, mName, float.class, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            float v = (Float) param.args[0];
-                            float fraction = "setFullscreenProgress".equals(mName) ? (1.0f - v) : v;
-                            applyOverlayScale(cl, "Recents(" + mName + ")", fraction);
-                        }
-                    });
-                    logOnce("Hooked Recents -> " + clsName + "." + mName);
-                } catch (Throwable ignored) {}
-            }
-        }
-    }
-
-    private static void applyOverlayScale(ClassLoader cl, String src, float fraction) {
+    private static void applyDrawerScale(ClassLoader cl, float fraction, String src) {
         Object helper = resolveScaleHelper(cl);
         Method setScale = sSetWallpaperScaleMethod;
         if (helper == null || setScale == null) return;
-        float clamped = Math.max(0.0f, Math.min(1.0f, fraction));
-        float target = 1.0f + clamped * (OVERLAY_MAX_SCALE - 1.0f);
-        if (Math.abs(target - sLastOverlayScale) < 0.002f) return;
-        sLastOverlayScale = target;
+        float target = 1.0f + fraction * (DRAWER_MAX_SCALE - 1.0f);
+        if (Math.abs(target - sLastDrawerScale) < 0.002f) return;
+        sLastDrawerScale = target;
+        sInSelfScaleCall.set(Boolean.TRUE);
         try {
             setScale.invoke(helper, target);
-            logOnce(src + " -> scale " + target);
-        } catch (Throwable ignored) {}
+            logOnce("Drawer " + src + " -> scale " + target);
+        } catch (Throwable ignored) {
+        } finally {
+            sInSelfScaleCall.set(Boolean.FALSE);
+        }
     }
 
     private static Object resolveScaleHelper(ClassLoader cl) {
